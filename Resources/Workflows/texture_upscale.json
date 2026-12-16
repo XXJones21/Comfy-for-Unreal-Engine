@@ -1,9 +1,8 @@
 {
- "comfy_unreal": {
+ "comfy_interface": {
   "version": 1,
   "display_name": "Texture Upscale",
   "category": "Upscale",
-  "group": "Starter",
   "description": "Makes a texture larger and sharper with Real-ESRGAN x4. Select a texture in the Content Browser, or drop an image file. The default doubles the size.",
   "inputs": [
    {
@@ -12,8 +11,12 @@
     "node_id": "30",
     "input": "image",
     "type": "File",
-    "source": "SelectedTextures",
-    "tooltip": "The texture to upscale"
+    "tooltip": "The texture to upscale",
+    "hints": {
+     "unreal": {
+      "source": "SelectedTextures"
+     }
+    }
    },
    {
     "name": "scale",
@@ -47,24 +50,34 @@
    {
     "name": "upscaled",
     "node_id": "43",
-    "kind": "Texture",
-    "slot": "BaseColor"
+    "kind": "Image",
+    "hints": {
+     "unreal": {
+      "slot": "BaseColor"
+     }
+    },
+    "role": "base_color"
    }
   ],
   "presets": [
    {
     "name": "2x",
     "values": {
-     "scale": "0.5"
+     "scale": 0.5
     }
    },
    {
     "name": "4x",
     "values": {
-     "scale": "1.0"
+     "scale": 1.0
     }
    }
-  ]
+  ],
+  "hints": {
+   "unreal": {
+    "group": "Starter"
+   }
+  }
  },
  "prompt": {
   "30": {

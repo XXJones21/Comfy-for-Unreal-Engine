@@ -82,7 +82,15 @@ struct COMFYCORE_API FComfyBackendProfile
 
 	/** Send the Comfy account key with local runs so partner (API) nodes work. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
-	bool bSendPartnerNodeKey = true;
+	bool bSendPartnerNodeKey = false;
+
+	/** Optional Comfy project for Cloud or deployment jobs and uploads. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	FString ProjectId;
+
+	/** Deny paid jobs and any local run whose cost cannot be verified. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	bool bAllowCreditSpend = true;
 
 	bool UsesApiV2() const
 	{
@@ -113,6 +121,7 @@ enum class EComfyOutputKind : uint8
 	Mesh,
 	Text,
 	File,
+	Latent,
 };
 
 /** How an output is imported into the project. */
@@ -172,6 +181,9 @@ struct COMFYCORE_API FComfyModelDownload
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
 	FString Url;
+
+	UPROPERTY(VisibleAnywhere, Category = "Comfy")
+	FString MetadataJson;
 };
 
 /** One workflow input that people, Blueprints and agents may set. */
@@ -202,6 +214,30 @@ struct COMFYCORE_API FComfyWorkflowInput
 	/** Value from the exported graph, as text. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
 	FString DefaultValue;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
+	bool bHasDefault = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
+	bool bLinked = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
+	FString HintsJson;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	bool bHasMin = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta=(EditCondition="bHasMin"))
+	double Min = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	bool bHasMax = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta=(EditCondition="bHasMax"))
+	double Max = 0;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	double Step = 0;
 
 	/** Allowed values for Enum inputs. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
@@ -288,6 +324,12 @@ struct COMFYCORE_API FComfyWorkflowOutput
 	/** For textures: the material slot it fills (BaseColor, Normal, Roughness, Metallic, AO, Height, ORM, Emissive, Opacity). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
 	FString Slot;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	FString Role;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
+	FString HintsJson;
 };
 
 /** A file a job produced, downloaded to this machine. */
@@ -320,6 +362,10 @@ struct COMFYCORE_API FComfyOutputFile
 	FString RemoteRef;
 	FString RemoteSubfolder;
 	FString RemoteType;
+	TOptional<FString> InlineText;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	FString Role;
 };
 
 /** Progress snapshot for a running job. */
@@ -414,6 +460,10 @@ struct COMFYCORE_API FComfyBackendStatus
 
 	/** Node classes the backend reports (native backends only; empty when unknown). */
 	TSet<FString> NodeClasses;
+	TSet<FString> PartnerNodeClasses;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	bool bCatalogChecked = false;
 
 	/** Choices for list inputs, keyed "NodeClass.input", from the backend's object_info. Empty when unknown. */
 	TMap<FString, TArray<FString>> InputOptions;

@@ -2,6 +2,9 @@
 
 #include "SComfyGraph.h"
 #include "ComfyCoreModule.h"
+#include "ComfyStudioAccount.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "ComfyEditorLibrary.h"
 #include "ComfyGraphBridge.h"
 #include "ComfyPageChannel.h"
@@ -9,12 +12,14 @@
 #include "ComfyWorkflow.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
 #include "IWebBrowserPopupFeatures.h"
 #include "IWebBrowserSingleton.h"
 #include "IWebBrowserWindow.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Interfaces/IPluginManager.h"
+#include "Misc/Base64.h"
 #include "Misc/FileHelper.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -76,12 +81,21 @@ public:
 
 	virtual void Call(const FString& Method, const FString& ArgsJson, FReply Reply, float TimeoutSeconds) override
 	{
+		Dispatch(Method, MoveTemp(Reply), TimeoutSeconds, [this, &Method, &ArgsJson](const FString& Id)
+		{
+			const FString Script = FString::Printf(
+				TEXT("window.__comfyUnreal ? window.__comfyUnreal.call(\"%s\", \"%s\", %s) : window.ue.comfyunreal.reply(\"%s\", false, \"\", \"The page bridge isn't running yet.\");"),
+				*Id, *Method, ArgsJson.IsEmpty() ? TEXT("{}") : *ArgsJson, *Id);
+			return Execute && Execute(Script);
+		});
+	}
+
+	/** Local editor actions and Cloud calls share reply tracking, navigation cancellation and timeouts. */
+	void Dispatch(const FString& Method, FReply Reply, float TimeoutSeconds, TFunctionRef<bool(const FString&)> Send)
+	{
 		const FString Id = FString::Printf(TEXT("c%d"), ++NextId);
-		const FString Script = FString::Printf(
-			TEXT("window.__comfyUnreal ? window.__comfyUnreal.call(\"%s\", \"%s\", %s) : window.ue.comfyunreal.reply(\"%s\", false, \"\", \"The page bridge isn't running yet.\");"),
-			*Id, *Method, ArgsJson.IsEmpty() ? TEXT("{}") : *ArgsJson, *Id);
 		Pending.Add(Id, MoveTemp(Reply));
-		if (!Execute || !Execute(Script))
+		if (!Send(Id))
 		{
 			Finish(Id, false, FString(), TEXT("The Comfy page in Comfy Studio isn't open."));
 			return;
@@ -128,6 +142,7 @@ private:
 
 void SComfyGraph::Construct(const FArguments& InArgs)
 {
+	Controls = InArgs._Account;
 	SelectedWorkflow = InArgs._SelectedWorkflow;
 	OnWorkflowSaved = InArgs._OnWorkflowSaved;
 
@@ -166,14 +181,14 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	Channel->Execute = [WeakThis](const FString& Script)
 	{
 		const TSharedPtr<SComfyGraph> This = WeakThis.Pin();
-		if (!This.IsValid() || !This->Browser.IsValid() || This->bPageLoading)
+		if (!This.IsValid() || !This->IsCloudPage() || This->bPageLoading)
 		{
 			return false;
 		}
 		This->Browser->ExecuteJavascript(Script);
 		return true;
 	};
-	if (UComfySubsystem* Comfy = UComfySubsystem::Get())
+	if (UComfySubsystem* Comfy = UComfySubsystem::Get(); Comfy && Controls)
 	{
 		Comfy->SetPageChannel(Channel);
 		RefreshAccountHandle = Comfy->OnCloudAccountRefreshRequested.AddLambda([WeakThis]()
@@ -201,14 +216,20 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 			[
-				Button(LOCTEXT("Send", "Send to Unreal"), LOCTEXT("SendTooltip", "Save the graph open in ComfyUI as a Comfy Workflow asset in /Game/Comfy/Workflows, ready to run from the Run view, Blueprints and agents."),
-					FOnClicked::CreateSP(this, &SComfyGraph::OnSendToUnreal), BrowserReady)
+				SNew(SBox).Visibility_Lambda([Show = InArgs._ShowGraphTools]() { return Show.Get() ? EVisibility::Visible : EVisibility::Collapsed; })
+				[
+					Button(LOCTEXT("Send", "Send to Unreal"), LOCTEXT("SendTooltip", "Save the graph open in ComfyUI as a Comfy Workflow asset in /Game/Comfy/Workflows, ready to run from the Run view, Blueprints and agents."),
+						FOnClicked::CreateSP(this, &SComfyGraph::OnSendToUnreal), BrowserReady)
+				]
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 			[
-				Button(LOCTEXT("OpenSelected", "Open in Graph"), LOCTEXT("OpenSelectedTooltip", "Load the workflow selected in the Run view into ComfyUI."),
-					FOnClicked::CreateSP(this, &SComfyGraph::OnOpenSelected),
-					TAttribute<bool>::CreateLambda([this]() { return HasBrowser() && SelectedWorkflow.Get() != nullptr; }))
+				SNew(SBox).Visibility_Lambda([Show = InArgs._ShowGraphTools]() { return Show.Get() ? EVisibility::Visible : EVisibility::Collapsed; })
+				[
+					Button(LOCTEXT("OpenSelected", "Open in Graph"), LOCTEXT("OpenSelectedTooltip", "Load the workflow selected in the Run view into ComfyUI."),
+						FOnClicked::CreateSP(this, &SComfyGraph::OnOpenSelected),
+						TAttribute<bool>::CreateLambda([this]() { return HasBrowser() && SelectedWorkflow.Get() != nullptr; }))
+				]
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 			[
@@ -251,7 +272,7 @@ SComfyGraph::~SComfyGraph()
 
 bool SComfyGraph::IsCloudPage() const
 {
-	return LoadedUrl.Contains(TEXT("cloud.comfy.org"));
+	return Controls && Browser && FComfyStudioAccount::IsCloudUrl(Browser->GetUrl());
 }
 
 const FString& SComfyGraph::GetBridgeScript()
@@ -272,22 +293,56 @@ void SComfyGraph::HandleAccount(const FString& AccountJson)
 {
 	UComfySubsystem* Comfy = UComfySubsystem::Get();
 	TSharedPtr<FJsonObject> Json;
-	if (!Comfy || !IsCloudPage() || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(AccountJson), Json) || !Json.IsValid())
+	if (!Comfy || bPageLoading || !IsCloudPage() || Comfy->GetPageChannel() != Channel || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(AccountJson), Json) || !Json.IsValid())
 	{
 		return;
 	}
 	FComfyCloudAccount Account;
-	Account.bSignedIn = Json->GetBoolField(TEXT("signedIn"));
-	Json->TryGetStringField(TEXT("displayName"), Account.DisplayName);
-	Json->TryGetStringField(TEXT("email"), Account.Email);
-	Json->TryGetStringField(TEXT("workspace"), Account.Workspace);
-	Json->TryGetNumberField(TEXT("freeRunsRemaining"), Account.FreeRunsRemaining);
-	Json->TryGetNumberField(TEXT("freeRunsAllowance"), Account.FreeRunsAllowance);
-	Json->TryGetNumberField(TEXT("credits"), Account.Credits);
-	Account.UpdatedAt = FDateTime::UtcNow();
+	if (!Controls->ReadReport(Json, Account)) return;
+	if (Json->HasField(TEXT("actionError")))
+	{
+		FSlateNotificationManager::Get().AddNotification(FNotificationInfo(
+			LOCTEXT("AccountError", "Comfy Cloud couldn't complete that change. Check your account in Cloud and try again.")));
+	}
 	// Ready before the subsystem hears of it, so the Cloud check it starts can use the page.
-	Channel->bSignedIn = Account.bSignedIn;
-	Comfy->SetCloudAccount(Account);
+	Channel->bSignedIn = Controls->bSessionReady && !Controls->bPending;
+	if (Channel->bSignedIn || (!Account.bSignedIn && Comfy->GetCloudAccount().bSignedIn && !Controls->bPending))
+	{
+		Controls->SetRestoreSession(Channel->bSignedIn);
+	}
+	// Send an empty account through reloads. The confirmed session will trigger a fresh Cloud probe.
+	Comfy->SetCloudAccount(Channel->bSignedIn ? Account : FComfyCloudAccount());
+}
+
+void SComfyGraph::AccountAction(const FString& Target)
+{
+	if (!IsCloudPage() || bPageLoading || !Channel->IsReady() || !Controls->Allows(Target) || Controls->HasCloudJobs()) return;
+
+	// The page owns authentication. Only forward a choice offered by this signed-in session.
+	if (Target.IsEmpty()) Controls->SetRestoreSession(false);
+	Controls->bPending = true;
+	Controls->PendingWorkspace = Target;
+	Channel->bSignedIn = false;
+	const uint32 Serial = ++ActionSerial;
+	const FString Script = FString::Printf(
+		TEXT("if (location.origin === 'https://cloud.comfy.org' && window.__comfyUnreal) window.__comfyUnreal.accountAction('%s', %s);"),
+		Target.IsEmpty() ? TEXT("signOut") : TEXT("switchWorkspace"), *ComfyGraphPrivate::JsString(Target));
+	Browser->ExecuteJavascript(Script);
+	TWeakPtr<SComfyGraph> WeakThis = SharedThis(this);
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, Serial](float)
+	{
+		const TSharedPtr<SComfyGraph> Self = WeakThis.Pin();
+		if (Self && Self->ActionSerial == Serial && Self->Controls->bPending)
+		{
+			Self->Controls->bPending = false;
+			Self->Controls->PendingWorkspace.Reset();
+			// Require a fresh account report before accepting another page-backed job.
+			Self->Channel->Call(TEXT("account"), TEXT("{}"), [](bool, const FString&, const FString&) {}, 30.f);
+			FSlateNotificationManager::Get().AddNotification(FNotificationInfo(
+				LOCTEXT("AccountTimeout", "Comfy Cloud hasn't confirmed the change. Open Cloud to check your account.")));
+		}
+		return false;
+	}), 45.f);
 }
 
 bool SComfyGraph::HasBrowser() const
@@ -303,6 +358,7 @@ void SComfyGraph::SetMessage(const FText& Text, bool bError)
 
 FString SComfyGraph::GetFrontendUrl(FText& OutWhyNot) const
 {
+	if (Controls) return TEXT("https://cloud.comfy.org/");
 	const UComfySubsystem* Comfy = UComfySubsystem::Get();
 	FComfyBackendProfile Profile;
 	if (!Comfy || !Comfy->GetBackendProfile(NAME_None, Profile))
@@ -420,10 +476,13 @@ void SComfyGraph::HandleLoadStarted()
 {
 	bPageLoading = true;
 	Channel->Reset(TEXT("The Comfy page reloaded."));
-	// Off Comfy Cloud, the page can't vouch for a Cloud sign-in any more.
 	UComfySubsystem* Comfy = UComfySubsystem::Get();
-	if (Comfy && !IsCloudPage() && Comfy->GetCloudAccount().bSignedIn)
+	if (Controls && Comfy && Comfy->GetPageChannel() == Channel)
 	{
+		Controls->bSessionReady = Controls->bCanSignOut = Controls->bCanSwitchWorkspace = false;
+		Controls->bWaitingForSession = true;
+		Controls->WorkspaceId.Reset();
+		Controls->Workspaces.Reset();
 		Comfy->SetCloudAccount(FComfyCloudAccount());
 	}
 }
@@ -432,7 +491,7 @@ void SComfyGraph::HandleLoadCompleted()
 {
 	bPageLoading = false;
 	// The bridge reports the signed-in account and runs Comfy Cloud jobs for Unreal. It waits for the app to start.
-	if (Browser.IsValid() && !GetBridgeScript().IsEmpty())
+	if (IsCloudPage() && !GetBridgeScript().IsEmpty())
 	{
 		Browser->ExecuteJavascript(GetBridgeScript());
 	}
@@ -455,7 +514,7 @@ void SComfyGraph::HandleLoadCompleted()
 
 void SComfyGraph::OpenWorkflow(const UComfyWorkflow* Workflow)
 {
-	if (!Workflow)
+	if (!Workflow || bOpeningTemplate)
 	{
 		return;
 	}
@@ -470,6 +529,74 @@ void SComfyGraph::OpenWorkflow(const UComfyWorkflow* Workflow)
 		: FString::Printf(TEXT("await app.loadGraphData(%s);"), *Workflow->UiGraphJson);
 	Browser->ExecuteJavascript(ComfyGraphPrivate::Wrap(Body));
 	SetMessage(FText::Format(LOCTEXT("Opened", "Opened {0} in the graph."), FText::FromString(Workflow->GetDisplayNameString())), false);
+}
+
+void SComfyGraph::OpenTemplate(const FString& TemplateId)
+{
+	if (bOpeningTemplate) return;
+	const bool bText = TemplateId.Equals(TEXT("image_tatami_t2mat"), ESearchCase::CaseSensitive);
+	if (!bText && !TemplateId.Equals(TEXT("image_tatami_i2mat"), ESearchCase::CaseSensitive))
+	{
+		SetMessage(LOCTEXT("UnknownTemplate", "This template is unavailable."), true);
+		return;
+	}
+	const UComfySubsystem* Comfy = UComfySubsystem::Get();
+	if (!Browser || !Comfy)
+	{
+		SetMessage(LOCTEXT("NoGraph", "The ComfyUI graph editor is unavailable."), true);
+		return;
+	}
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("ComfyUnreal"));
+	const FString Resources = Plugin ? Plugin->GetBaseDir() / TEXT("Resources") : FString();
+	TArray<uint8> Json;
+	FString Loader;
+	if (Resources.IsEmpty() ||
+		!FFileHelper::LoadFileToArray(Json, *(Resources / TEXT("Templates") / (TemplateId + TEXT(".json")))) ||
+		!FFileHelper::LoadFileToString(Loader, *(Resources / TEXT("Bridge/comfy_unreal_template.js"))))
+	{
+		SetMessage(LOCTEXT("MissingTemplate", "Could not read the packaged Tatami template or its Graph loader."), true);
+		return;
+	}
+
+	// Pass the complete UTF-8 workflow as data. Parsing and reserializing it as an API prompt loses the canvas.
+	const FString Title = bText ? TEXT("Tatami - Text to Material") : TEXT("Tatami - Image to Material");
+	const FString Script = FString::Printf(TEXT("(%s\n)('%s', %s, '%s', "), *Loader, *FBase64::Encode(Json),
+		*ComfyGraphPrivate::JsString(LoadedUrl), *Title);
+	const FName Backend = Comfy->GetActiveBackend();
+	const double Deadline = FPlatformTime::Seconds() + 30.0;
+	TWeakPtr<SComfyGraph> WeakThis = SharedThis(this);
+	TWeakPtr<SWebBrowser> Target = Browser;
+	PendingWorkflow.Reset();
+	bOpeningTemplate = true;
+	SetMessage(LOCTEXT("OpeningTemplate", "Opening Tatami in a new workflow tab…"), false);
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakThis, Target, Backend, Deadline, Script](float)
+	{
+		const TSharedPtr<SComfyGraph> Self = WeakThis.Pin();
+		if (!Self) return false;
+		const UComfySubsystem* Current = UComfySubsystem::Get();
+		if (!Current || Current->GetActiveBackend() != Backend || !Self->Browser || Self->Browser != Target.Pin() ||
+			FPlatformTime::Seconds() >= Deadline)
+		{
+			Self->bOpeningTemplate = false;
+			Self->SetMessage(LOCTEXT("TemplatePageChanged", "Graph changed or did not finish loading. Reopen the template when Graph is ready."), true);
+			return false;
+		}
+		if (Self->bPageLoading) return true;
+
+		Self->Channel->Dispatch(TEXT("open template"), [WeakThis](bool bOk, const FString&, const FString& Error)
+		{
+			if (const TSharedPtr<SComfyGraph> Graph = WeakThis.Pin())
+			{
+				Graph->bOpeningTemplate = false;
+				Graph->SetMessage(bOk ? LOCTEXT("TemplateOpen", "Opened Tatami in a new workflow tab.") : FText::FromString(Error), !bOk);
+			}
+		}, 60.f, [&Self, &Script](const FString& Id)
+		{
+			Self->Browser->ExecuteJavascript(Script + TEXT("'") + Id + TEXT("');"));
+			return true;
+		});
+		return false;
+	}), 0.25f);
 }
 
 FReply SComfyGraph::OnReload()

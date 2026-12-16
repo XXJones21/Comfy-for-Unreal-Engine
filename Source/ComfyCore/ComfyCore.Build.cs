@@ -6,6 +6,7 @@ public class ComfyCore : ModuleRules
 {
 	public ComfyCore(ReadOnlyTargetRules Target) : base(Target)
 	{
+		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PublicDependencyModuleNames.AddRange(new string[]

@@ -1,0 +1,2 @@
+# Keep official ComfyUI templates byte-identical to their upstream manifest.
+Resources/Templates/image_tatami_*.json -text

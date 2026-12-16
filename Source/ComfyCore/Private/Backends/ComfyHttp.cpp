@@ -1,6 +1,7 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfyHttp.h"
+#include "ComfyJson.h"
 #include "ComfyCoreModule.h"
 #include "HttpModule.h"
 #include "Dom/JsonObject.h"
@@ -46,7 +47,7 @@ namespace ComfyHttp
 				FString ErrorCode;
 				(*ErrorObject)->TryGetStringField(TEXT("code"), ErrorCode);
 				(*ErrorObject)->TryGetStringField(TEXT("message"), Message);
-				if (Message.IsEmpty())
+				if (ErrorCode.IsEmpty())
 				{
 					(*ErrorObject)->TryGetStringField(TEXT("type"), ErrorCode);
 				}
@@ -73,9 +74,9 @@ namespace ComfyHttp
 		{
 			Message = Body.Left(300);
 		}
-		if (Code == 401)
+		if (Code == 401 || Code == 403)
 		{
-			return FString::Printf(TEXT("%s: the API key was refused (401). Set it in Editor Preferences > Plugins > Comfy or the COMFY_API_KEY environment variable. %s"), *What, *Message);
+			return FString::Printf(TEXT("%s: access refused (%d). Check the credential and permissions for this backend. %s"), *What, Code, *Message);
 		}
 		if (Code == 402)
 		{
@@ -99,10 +100,9 @@ namespace ComfyHttp
 				if (!Response.ContentType.StartsWith(TEXT("image/")) && !Response.ContentType.StartsWith(TEXT("audio/")) && !Response.ContentType.StartsWith(TEXT("video/")) && !Response.ContentType.StartsWith(TEXT("model/")) && !Response.ContentType.StartsWith(TEXT("application/octet-stream")))
 				{
 					Response.Body = HttpResponse->GetContentAsString();
-					if (Response.Body.StartsWith(TEXT("{")))
+					if (FStringView(Response.Body).TrimStart().StartsWith(TEXT("{")))
 					{
-						const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Response.Body);
-						FJsonSerializer::Deserialize(Reader, Response.Json);
+						ComfyJson::Parse(Response.Body, Response.Json);
 					}
 				}
 			}
@@ -166,7 +166,7 @@ namespace ComfyHttp
 
 	void Download(const FString& Url, const FHeaders& Headers, const FString& LocalPath, TFunction<void(bool, const FString&)> Callback)
 	{
-		Send(TEXT("GET"), Url, Headers, [LocalPath, Url, Callback = MoveTemp(Callback)](const FResponse& Response)
+		Send(TEXT("GET"), Url, Headers, [LocalPath, Callback = MoveTemp(Callback)](const FResponse& Response)
 		{
 			if (!Response.IsOk())
 			{
@@ -193,30 +193,78 @@ namespace ComfyHttp
 		}), FMath::Max(0.f, Seconds));
 	}
 
+	// Do not compare by URL prefix. The authority must match as a whole, including any non-default port.
 	FString Origin(const FString& Url)
 	{
-		const int32 SchemeEnd = Url.Find(TEXT("://"));
-		if (SchemeEnd == INDEX_NONE)
+		const bool bHttps = Url.StartsWith(TEXT("https://"));
+		if (!bHttps && !Url.StartsWith(TEXT("http://"))) return {};
+		for (TCHAR C : Url)
 		{
-			return Url;
+			if (C <= 32 || C == 127 || C == TEXT('\\')) return {};
 		}
-		const int32 PathStart = Url.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, SchemeEnd + 3);
-		return PathStart == INDEX_NONE ? Url : Url.Left(PathStart);
+		const FString Authority = FGenericPlatformHttp::GetUrlDomainAndPort(Url);
+		FString Host = Authority;
+		int32 PortIndex;
+		if (Authority.FindLastChar(TEXT(':'), PortIndex) && PortIndex > Authority.Find(TEXT("]")))
+		{
+			const FString Port = Authority.Mid(PortIndex + 1);
+			if (Port.IsEmpty() || Port.Len() > 5) return {};
+			for (TCHAR C : Port)
+			{
+				if (C < TEXT('0') || C > TEXT('9')) return {};
+			}
+			if (FCString::Atoi(*Port) < 1 || FCString::Atoi(*Port) > 65535) return {};
+			Host = Authority.Left(PortIndex);
+		}
+		if (Host.IsEmpty()) return {};
+		if (Host.StartsWith(TEXT("[")) && Host.EndsWith(TEXT("]")) && Host.Contains(TEXT(":")))
+		{
+			for (TCHAR C : Host.Mid(1, Host.Len() - 2))
+			{
+				if (!FChar::IsHexDigit(C) && C != TEXT(':') && C != TEXT('.')) return {};
+			}
+		}
+		else
+		{
+			for (TCHAR C : Host)
+			{
+				if (!FChar::IsAlnum(C) && C != TEXT('-') && C != TEXT('.') && C != TEXT('_')) return {};
+			}
+		}
+		FString Base = FGenericPlatformHttp::GetUrlBase(Url).ToLower();
+		Base.RemoveFromEnd(bHttps ? TEXT(":443") : TEXT(":80"));
+		return Base;
+	}
+
+	bool IsValidBaseUrl(const FString& Url)
+	{
+		return !Url.Contains(TEXT("?")) && !Url.Contains(TEXT("#")) && !Origin(Url).IsEmpty();
+	}
+
+	bool IsSameOrigin(const FString& BaseUrl, const FString& Url)
+	{
+		const FString Base = Origin(BaseUrl);
+		return !Base.IsEmpty() && Base == Origin(Url);
+	}
+
+	bool IsLoopback(const FString& Url)
+	{
+		const FString Authority = FGenericPlatformHttp::GetUrlDomainAndPort(Origin(Url));
+		const FString Host = FGenericPlatformHttp::GetUrlDomain(Authority);
+		return Host == TEXT("127.0.0.1") || Host == TEXT("localhost") || Authority == TEXT("[::1]") || Authority.StartsWith(TEXT("[::1]:"));
 	}
 
 	FString ResolveLink(const FString& BaseUrl, const FString& Link)
 	{
-		if (Link.StartsWith(TEXT("http://")) || Link.StartsWith(TEXT("https://")))
+		if (Link.IsEmpty() || Link.StartsWith(TEXT("//")) || !IsValidBaseUrl(BaseUrl)) return {};
+		if (Link.Contains(TEXT("://")) && !Link.StartsWith(TEXT("/")))
 		{
-			return Link;
-		}
-		if (Link.StartsWith(TEXT("/")))
-		{
-			return Origin(BaseUrl) + Link;
+			return Origin(Link).IsEmpty() ? FString() : Link;
 		}
 		FString Base = BaseUrl;
 		Base.RemoveFromEnd(TEXT("/"));
-		return Base + TEXT("/") + Link;
+		const FString Resolved = Link.StartsWith(TEXT("/")) ? Origin(Base) + Link : Base + TEXT("/") + Link;
+		return Origin(Resolved).IsEmpty() ? FString() : Resolved;
 	}
 
 	FString UrlEncode(const FString& Value)
@@ -231,9 +279,6 @@ namespace ComfyHttp
 
 	FString JsonToString(const TSharedRef<FJsonObject>& Object)
 	{
-		FString Out;
-		const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
-		FJsonSerializer::Serialize(Object, Writer);
-		return Out;
+		return ComfyJson::Write(Object);
 	}
 }

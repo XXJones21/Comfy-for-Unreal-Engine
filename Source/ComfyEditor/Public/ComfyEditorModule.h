@@ -17,6 +17,10 @@ public:
 	virtual void ShutdownModule() override;
 
 private:
+	void RegisterCanvasExtension();
+	FString PreviousCanvasRoots;
+	FString RegisteredCanvasRoots;
+
 	void RegisterMenus();
 	TSharedRef<class SDockTab> SpawnStudioTab(const class FSpawnTabArgs& Args);
 

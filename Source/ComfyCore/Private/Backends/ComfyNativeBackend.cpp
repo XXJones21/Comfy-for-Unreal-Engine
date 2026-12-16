@@ -20,43 +20,54 @@ namespace ComfyBackendShared
 	{
 		TArray<FComfyOutputFile> Saved;
 		TArray<FComfyOutputFile> Previews;
-		for (const TPair<FString, TSharedPtr<FJsonValue>>& NodePair : NodeOutputs->Values)
+		if (!NodeOutputs) return Saved;
+		for (const auto& NodePair : NodeOutputs->Values)
 		{
-			const TSharedPtr<FJsonObject> NodeObject = NodePair.Value->AsObject();
+			const TSharedPtr<FJsonObject> NodeObject = NodePair.Value && NodePair.Value->Type == EJson::Object ? NodePair.Value->AsObject() : nullptr;
 			if (!NodeObject.IsValid())
 			{
 				continue;
 			}
-			const FComfyWorkflowOutput* Manifest = Job->Workflow ? Job->Workflow->FindOutputForNode(NodePair.Key) : nullptr;
-			for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : NodeObject->Values)
+			const FString NodeId(NodePair.Key);
+			const FComfyWorkflowOutput* Manifest = Job->Workflow ? Job->Workflow->FindOutputForNode(NodeId) : nullptr;
+			for (const auto& Field : NodeObject->Values)
 			{
-				if (Field.Value->Type != EJson::Array)
+				if (!Field.Value || Field.Value->Type != EJson::Array)
 				{
 					continue;
 				}
 				for (const TSharedPtr<FJsonValue>& Item : Field.Value->AsArray())
 				{
+					if (Item && Item->Type == EJson::String && FString(Field.Key) == TEXT("text"))
+					{
+						FComfyOutputFile& Text = Saved.AddDefaulted_GetRef();
+						Text.NodeId = NodeId;
+						Text.FileName = (Manifest ? Manifest->Name : NodeId) + TEXT(".txt");
+						Text.Kind = EComfyOutputKind::Text;
+						Text.InlineText = Item->AsString();
+						continue;
+					}
+					if (!Item || Item->Type != EJson::Object) continue;
 					const TSharedPtr<FJsonObject> FileObject = Item->AsObject();
 					FString FileName;
-					if (!FileObject.IsValid() || !FileObject->TryGetStringField(TEXT("filename"), FileName))
+					if (!FileObject || !FileObject->HasTypedField<EJson::String>(TEXT("filename"))
+						|| !FileObject->TryGetStringField(TEXT("filename"), FileName) || FileName.IsEmpty())
 					{
 						continue;
 					}
 					FComfyOutputFile File;
-					File.NodeId = NodePair.Key;
+					File.NodeId = NodeId;
 					File.FileName = FileName;
 					File.RemoteRef = FileName;
 					FileObject->TryGetStringField(TEXT("subfolder"), File.RemoteSubfolder);
 					FileObject->TryGetStringField(TEXT("type"), File.RemoteType);
-					File.Kind = ComfyTypes::KindFromFileName(FileName);
-					File.Name = Manifest ? Manifest->Name : NodePair.Key;
-					File.ImportRule = Manifest ? Manifest->ImportRule : EComfyImportRule::Auto;
-					File.LocalPath = Job->GetOutputDirectory() / FileName;
-					(File.RemoteType == TEXT("output") || Manifest ? Saved : Previews).Add(File);
+					(File.RemoteType == TEXT("temp") && !Manifest ? Previews : Saved).Add(MoveTemp(File));
 				}
 			}
 		}
-		return Saved.Num() > 0 ? Saved : Previews;
+		if (Saved.IsEmpty()) Saved = MoveTemp(Previews);
+		BindOutputs(Job, Saved);
+		return Saved;
 	}
 }
 
@@ -124,11 +135,7 @@ void FComfyNativeBackend::Probe(TFunction<void(const FComfyBackendStatus&)> Call
 		{
 			if (Info.IsOk() && Info.Json.IsValid())
 			{
-				for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Info.Json->Values)
-				{
-					Status.NodeClasses.Add(Pair.Key);
-				}
-				ComfyTypes::ReadInputOptions(Info.Json, Status.InputOptions);
+				ComfyBackendShared::ReadCatalog(Info.Json, Status);
 				Status.Summary += FString::Printf(TEXT(", %d node types"), Status.NodeClasses.Num());
 			}
 			Callback(Status);
@@ -146,7 +153,8 @@ void FComfyNativeBackend::UploadFile(const FString& LocalPath, FUploadCallback C
 	}
 	const FString FileName = FPaths::GetCleanFilename(LocalPath);
 	// /upload/image stores any file in ComfyUI's input folder; the frontend uses it for audio too.
-	TArray<ComfyHttp::FMultipartField> Fields = { { TEXT("type"), TEXT("input") }, { TEXT("overwrite"), TEXT("true") }, { TEXT("subfolder"), TEXT("unreal") } };
+	// Let ComfyUI disambiguate same-named inputs, including files from concurrent runs.
+	TArray<ComfyHttp::FMultipartField> Fields = { { TEXT("type"), TEXT("input") }, { TEXT("overwrite"), TEXT("false") }, { TEXT("subfolder"), TEXT("unreal") } };
 	ComfyHttp::SendMultipart(Profile.BaseUrl + TEXT("/upload/image"), {}, Fields, TEXT("image"), FileName, ComfyTypes::ContentTypeFromFileName(FileName), Bytes,
 		[FileName, Callback](const ComfyHttp::FResponse& Response)
 	{
@@ -155,8 +163,13 @@ void FComfyNativeBackend::UploadFile(const FString& LocalPath, FUploadCallback C
 			Callback(false, nullptr, Response.Describe(FString::Printf(TEXT("Uploading %s"), *FileName)));
 			return;
 		}
-		const FString Name = Response.Json->GetStringField(TEXT("name"));
-		const FString Subfolder = Response.Json->GetStringField(TEXT("subfolder"));
+		FString Name, Subfolder;
+		if (!Response.Json->HasTypedField<EJson::String>(TEXT("name")) || !Response.Json->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty())
+		{
+			Callback(false, nullptr, TEXT("ComfyUI returned no uploaded file name."));
+			return;
+		}
+		Response.Json->TryGetStringField(TEXT("subfolder"), Subfolder);
 		const FString GraphName = Subfolder.IsEmpty() ? Name : Subfolder + TEXT("/") + Name;
 		Callback(true, MakeShared<FJsonValueString>(GraphName), FString());
 	});
@@ -198,9 +211,9 @@ void FComfyNativeBackend::HandleSocketMessage(const FString& Message)
 	{
 		return;
 	}
-	const FString Type = Root->GetStringField(TEXT("type"));
+	FString Type;
 	const TSharedPtr<FJsonObject>* Data = nullptr;
-	if (!Root->TryGetObjectField(TEXT("data"), Data) || !Data)
+	if (!Root->TryGetStringField(TEXT("type"), Type) || !Root->TryGetObjectField(TEXT("data"), Data) || !Data)
 	{
 		return;
 	}
@@ -232,11 +245,11 @@ void FComfyNativeBackend::HandleSocketMessage(const FString& Message)
 	}
 	else if (Type == TEXT("progress"))
 	{
-		const double Value = (*Data)->GetNumberField(TEXT("value"));
-		const double Max = (*Data)->GetNumberField(TEXT("max"));
+		double Value, Max;
+		if (!(*Data)->TryGetNumberField(TEXT("value"), Value) || !(*Data)->TryGetNumberField(TEXT("max"), Max)) return;
 		FString Node;
 		(*Data)->TryGetStringField(TEXT("node"), Node);
-		Progress.Fraction = Max > 0 ? float(Value / Max) : -1.f;
+		Progress.Fraction = Max > 0 ? FMath::Clamp(float(Value / Max), 0.f, 1.f) : -1.f;
 		Progress.CurrentNode = Node;
 		Progress.Message = FString::Printf(TEXT("Node %s: %d/%d"), *Node, int32(Value), int32(Max));
 		Job->SetState(EComfyJobState::Running);
@@ -250,12 +263,14 @@ void FComfyNativeBackend::HandleSocketMessage(const FString& Message)
 
 void FComfyNativeBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& Graph, FResultCallback Callback)
 {
+	if (Job->IsFinished()) return;
 	EnsureSocket();
+	Job->RecordGraph(Graph);
 
 	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
 	Body->SetObjectField(TEXT("prompt"), Graph);
 	Body->SetStringField(TEXT("client_id"), ClientId);
-	if (Profile.bSendPartnerNodeKey && !ApiKey.IsEmpty())
+	if (Job->bAllowCreditSpend && Profile.bSendPartnerNodeKey && !ApiKey.IsEmpty())
 	{
 		const TSharedRef<FJsonObject> Extra = MakeShared<FJsonObject>();
 		Extra->SetStringField(TEXT("api_key_comfy_org"), ApiKey);
@@ -279,8 +294,9 @@ void FComfyNativeBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& 
 			const TSharedPtr<FJsonObject>* NodeErrors = nullptr;
 			if (Response.Json.IsValid() && Response.Json->TryGetObjectField(TEXT("node_errors"), NodeErrors) && NodeErrors)
 			{
-				for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*NodeErrors)->Values)
+				for (const auto& Pair : (*NodeErrors)->Values)
 				{
+					if (!Pair.Value || Pair.Value->Type != EJson::Object) continue;
 					const TSharedPtr<FJsonObject> NodeError = Pair.Value->AsObject();
 					if (!NodeError.IsValid())
 					{
@@ -291,11 +307,15 @@ void FComfyNativeBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& 
 					{
 						for (const TSharedPtr<FJsonValue>& Error : *Errors)
 						{
+							if (!Error || Error->Type != EJson::Object) continue;
 							const TSharedPtr<FJsonObject> ErrorObject = Error->AsObject();
 							if (ErrorObject.IsValid())
 							{
-								Message += FString::Printf(TEXT("\n  Node %s (%s): %s %s"), *Pair.Key, *NodeError->GetStringField(TEXT("class_type")),
-									*ErrorObject->GetStringField(TEXT("message")), *ErrorObject->GetStringField(TEXT("details")));
+								FString Class, Reason, Details;
+								NodeError->TryGetStringField(TEXT("class_type"), Class);
+								ErrorObject->TryGetStringField(TEXT("message"), Reason);
+								ErrorObject->TryGetStringField(TEXT("details"), Details);
+								Message += FString::Printf(TEXT("\n  Node %s (%s): %s %s"), *FString(Pair.Key), *Class, *Reason, *Details);
 							}
 						}
 					}
@@ -304,8 +324,25 @@ void FComfyNativeBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& 
 			Callback(false, Message);
 			return;
 		}
-		Job->RemoteId = Response.Json->GetStringField(TEXT("prompt_id"));
+		if (!ComfyBackendShared::ReadId(Response.Json, TEXT("prompt_id"), Job->RemoteId))
+		{
+			Callback(false, TEXT("ComfyUI returned no usable prompt ID. Check the queue before submitting again."));
+			return;
+		}
+		if (Job->IsFinished())
+		{
+			// A cancel while /prompt was in flight had no remote ID to act on yet.
+			if (Job->State == EComfyJobState::Canceled) Pinned->CancelJob(Job);
+			return;
+		}
 		StaticCastSharedPtr<FComfyNativeBackend>(Pinned)->JobsByPromptId.Add(Job->RemoteId, Job);
+		Job->OnFinishedNative.AddLambda([WeakThis](UComfyJob* Finished)
+		{
+			if (TSharedPtr<IComfyBackend> Backend = WeakThis.Pin())
+			{
+				StaticCastSharedPtr<FComfyNativeBackend>(Backend)->JobsByPromptId.Remove(Finished->RemoteId);
+			}
+		});
 		Callback(true, FString());
 	});
 }
@@ -314,17 +351,17 @@ void FComfyNativeBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 {
 	const float Interval = 1.0f;
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
-	ComfyHttp::Send(TEXT("GET"), Profile.BaseUrl + TEXT("/history/") + Job->RemoteId, {}, [WeakJob, Interval, Callback](const ComfyHttp::FResponse& Response)
+	ComfyHttp::Send(TEXT("GET"), Profile.BaseUrl + TEXT("/history/") + ComfyHttp::UrlEncode(Job->RemoteId), {}, [WeakJob, Interval, Callback](const ComfyHttp::FResponse& Response)
 	{
 		UComfyJob* Job = WeakJob.Get();
-		if (!Job)
+		if (!Job || Job->IsFinished())
 		{
 			return;
 		}
 		if (!Response.IsOk() || !Response.Json.IsValid())
 		{
-			// Transient: keep trying until the job timeout.
-			Callback(EComfyPollResult::Pending, Response.Describe(TEXT("Checking the job")), Interval * 2.f);
+			const bool bTransient = !Response.bConnected || Response.Code == 429 || Response.Code >= 500;
+			Callback(bTransient ? EComfyPollResult::Pending : EComfyPollResult::Failed, Response.Describe(TEXT("Checking the job")), Response.RetryAfter(2.f));
 			return;
 		}
 		const TSharedPtr<FJsonObject>* Entry = nullptr;
@@ -351,13 +388,18 @@ void FComfyNativeBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 				{
 					for (const TSharedPtr<FJsonValue>& Item : *Messages)
 					{
+						if (!Item || Item->Type != EJson::Array) continue;
 						const TArray<TSharedPtr<FJsonValue>>& Pair = Item->AsArray();
-						if (Pair.Num() == 2 && Pair[0]->AsString() == TEXT("execution_error"))
+						if (Pair.Num() == 2 && Pair[0]->AsString() == TEXT("execution_error") && Pair[1]->Type == EJson::Object)
 						{
 							const TSharedPtr<FJsonObject> Detail = Pair[1]->AsObject();
 							if (Detail.IsValid())
 							{
-								Message = FString::Printf(TEXT("Node %s (%s) raised: %s"), *Detail->GetStringField(TEXT("node_id")), *Detail->GetStringField(TEXT("node_type")), *Detail->GetStringField(TEXT("exception_message")));
+								FString Id, Type, Reason;
+								Detail->TryGetStringField(TEXT("node_id"), Id);
+								Detail->TryGetStringField(TEXT("node_type"), Type);
+								Detail->TryGetStringField(TEXT("exception_message"), Reason);
+								Message = FString::Printf(TEXT("Node %s (%s) raised: %s"), *Id, *Type, *Reason);
 							}
 						}
 						else if (Pair.Num() == 2 && Pair[0]->AsString() == TEXT("execution_interrupted"))
@@ -386,6 +428,11 @@ void FComfyNativeBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 
 void FComfyNativeBackend::Download(const FComfyOutputFile& OutputFile, FResultCallback Callback)
 {
+	if (OutputFile.InlineText.IsSet())
+	{
+		ComfyBackendShared::SaveText(OutputFile, MoveTemp(Callback));
+		return;
+	}
 	const FString Url = FString::Printf(TEXT("%s/view?filename=%s&subfolder=%s&type=%s"), *Profile.BaseUrl,
 		*ComfyHttp::UrlEncode(OutputFile.RemoteRef), *ComfyHttp::UrlEncode(OutputFile.RemoteSubfolder),
 		*ComfyHttp::UrlEncode(OutputFile.RemoteType.IsEmpty() ? FString(TEXT("output")) : OutputFile.RemoteType));

@@ -1,0 +1,86 @@
+{
+  "interface.manifest": {
+    "status": "implemented",
+    "reason": "Covered by cases/interface.json in Unreal automation."
+  },
+  "interface.linear_data": {
+    "status": "implemented",
+    "reason": "Covered by cases/interface.json in Unreal automation."
+  },
+  "interface.detect": {
+    "status": "implemented",
+    "reason": "Covered by cases/interface.json in Unreal automation."
+  },
+  "interface.to_manifest": {
+    "status": "implemented",
+    "reason": "Covered by cases/interface.json in Unreal automation."
+  },
+  "bind.set_by_name": {
+    "status": "implemented",
+    "reason": "Covered by cases/bind.json in Unreal automation."
+  },
+  "bind.presets": {
+    "status": "implemented",
+    "reason": "Covered by cases/bind.json in Unreal automation."
+  },
+  "bind.materialize": {
+    "status": "implemented",
+    "reason": "Covered by cases/bind.json in Unreal automation."
+  },
+  "provenance.graph_sha256": {
+    "status": "implemented",
+    "reason": "Covered by cases/provenance.json in Unreal automation."
+  },
+  "provenance.record": {
+    "status": "implemented",
+    "reason": "GetProvenanceJson records job lineage and is carried onto imported assets."
+  },
+  "results.by_name": {
+    "status": "implemented",
+    "reason": "UComfyJob::GetOutput resolves the manifest name or node ID."
+  },
+  "backends.profiles": {
+    "status": "implemented",
+    "reason": "Named Unreal profiles select the backend and transport."
+  },
+  "backends.projects": {
+    "status": "implemented",
+    "reason": "ProjectId scopes v2 Cloud and deployment uploads and job requests."
+  },
+  "preflight.checks": {
+    "status": "implemented",
+    "reason": "Backend probes, catalog checks and workflow input validation are separate Unreal APIs."
+  },
+  "spend.guard": {
+    "status": "implemented",
+    "reason": "RunWorkflowChecked and profile restrictions enforce spend permission before upload."
+  },
+  "spend.partner_key": {
+    "status": "implemented",
+    "reason": "bSendPartnerNodeKey opts an explicitly configured native profile into partner authentication."
+  },
+  "local.discovery": {
+    "status": "planned",
+    "reason": "Native ComfyUI discovery is supported. Starting comfy-api-proxy automatically remains open."
+  },
+  "host.bridge": {
+    "status": "not_applicable",
+    "reason": "Unreal supplies asynchronous HTTP, delegates and game-thread dispatch."
+  },
+  "router.model_interface": {
+    "status": "implemented",
+    "reason": "Covered by cases/model.json in Unreal automation."
+  },
+  "router.model_body": {
+    "status": "implemented",
+    "reason": "Covered by cases/model.json in Unreal automation."
+  },
+  "router.model_results": {
+    "status": "implemented",
+    "reason": "Provider-specific parsers map response data to named outputs."
+  },
+  "router.partner_node_interface": {
+    "status": "not_applicable",
+    "reason": "Experimental Python-only feature. Unreal uses the published Router model schema."
+  }
+}

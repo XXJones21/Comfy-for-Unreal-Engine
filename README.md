@@ -1,357 +1,205 @@
 <div align="center">
 
-<img src="Resources/Icons/ComfyIcon40.png" width="64" height="64" alt="Comfy logo">
+<img src="Resources/Icons/ComfyIcon40.png" width="56" height="56" alt="Comfy logo">
 
 # Comfy for Unreal
 
-An Unreal Engine plugin that lets artists, Blueprints, Python and AI agents run ComfyUI workflows from inside the editor, on Comfy Desktop, Comfy Cloud or Comfy Router, and get real Unreal assets back.
+**Unreal Engine 5.9 · Windows x64 · 0.2.0 alpha**
 
-Unreal Engine 5.8 · Win64 · v0.1.0 alpha
-
-![Unreal Engine 5.8](https://img.shields.io/badge/Unreal%20Engine-5.8-313131)
-![Platform Win64](https://img.shields.io/badge/platform-Win64-0b8ce9)
-![Version 0.1.0 alpha](https://img.shields.io/badge/version-0.1.0%20alpha-f0ff41)
+[Install](#install) · [Comfy Tatami](#create-a-material-with-comfy-tatami) · [Backends](#backends-and-accounts) · [Unreal Canvas](#unreal-canvas) · [Unreal MCP](#unreal-mcp) · [Developer checks](#developer-checks)
 
 </div>
 
-> **Alpha.** Built and tested on one PC between October 22 and 25, 2026, for an internal alpha ahead of Epic's 2026 AI MegaJam.
-> **Tested end to end:** the texture pad Blueprint on Comfy Cloud (a trigger runs a workflow and the texture lands on a cube at runtime), the Run view on Comfy Cloud through the sign-in, the Graph view, and **Send to Unreal** from a local ComfyUI.
-> **Not yet tested:** each starter workflow on both Comfy Cloud and Comfy Desktop, the Blueprint node with one pin per input, image inputs from Blueprint, the Desktop backend from Blueprint, **Send to Unreal** from the Comfy Cloud page, and installing the prebuilt zip on a clean machine.
+Run ComfyUI workflows in the Unreal Editor and import the results as textures, materials, sound waves and static meshes. **Comfy Studio** gives artists a native form and an embedded ComfyUI graph. Unreal Canvas, Blueprints, Python, C++ and Unreal MCP can use the same workflow assets.
 
-| | |
+![Comfy Studio Home in Unreal Engine 5.9 with both Tatami workflows and the six other starters](docs/screenshots/studio-home-ue59.png)
+
+The two material cards show the [official Tatami template previews](Resources/Templates/README.md). Choose **Open in Run** for native inputs or **Open in Graph** for the full ComfyUI workflow.
+
+## Install
+
+This alpha targets the **UE 5.9 Win64 editor**. You need a running ComfyUI backend with the nodes and models your workflow uses. Comfy Desktop can host it locally. The backend clients are built into the plugin. You can run the starters without installing the Python SDK or a ComfyUI extension.
+
+1. Close the project in Unreal. Place the plugin folder under your project's `Plugins` directory. The descriptor should be at `YourProject/Plugins/ComfyUnreal/ComfyUnreal.uplugin`.
+2. For a Git checkout or a source ZIP, follow [Build from source](#build-from-source). If you have a compiled package matching your editor build, use the included Win64 binaries.
+3. Open the project and enable **Edit → Plugins → Comfy for Unreal**. Restart the editor when prompted. The plugin enables Epic's ToolsetRegistry and Python Editor Script Plugin. [Unreal Canvas](#unreal-canvas) is optional.
+4. Start a local ComfyUI installation in Comfy Desktop. In Unreal, click **Comfy** in the level editor toolbar or open **Tools → Comfy Studio**.
+5. On **Home**, pick **Desktop** above **Settings**. Choose **Check** or **Retry** and verify that the connected address is the one you intended. For a hosted backend, see [Backends and accounts](#backends-and-accounts).
+
+## Create a material with Comfy Tatami
+
+Tatami requires ComfyUI **0.49.0 or later**. The templates shipped here come from ComfyUI 0.49.2. Install the model weights separately on the machine running ComfyUI. The sizes below describe disk space.
+
+| Workflow | Local model requirements |
 | --- | --- |
-| **What it is** | Comfy Studio, a tab in the Unreal Editor with ComfyUI's App mode layout and the ComfyUI graph itself, plus a public API for Blueprints, Python and agents. Workflows go in; textures, materials, sound waves and static meshes come out as assets. |
-| **Who it's for** | MegaJam teams who need placeholder art and sound fast on a laptop. Technical artists who build a studio's workflows once and hand the team a form. AI agents that drive the editor through Epic's Unreal MCP. |
-| **How it's different** | It runs any ComfyUI workflow you export, not a fixed list of models. The same workflow runs on your own GPU or on Comfy Cloud without edits. Agents get it through Epic's own MCP toolset registry, with no extra server. |
+| Image to Material | [12 Tatami files](https://huggingface.co/Comfy-Org/Comfy-Tatami) totaling about 27.74 GiB |
+| Text to Material | The same 12 files plus the [MiniMax H3 image model and VAE](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) and [text encoder](https://huggingface.co/Comfy-Org/MiniMax-H3). About 73.65 GiB for all 15 files |
 
-## Contents
+1. Open **Models** on the Home card for paths relative to ComfyUI's model directory. Preserve the subfolders when installing the files. Use **Check** in Studio after installing them.
+2. Choose **Open in Run**. For **Image to Material**, select a 2D texture in the Content Browser and click **Use selection**, or drop a top-down image into **Source texture**. For **Text to Material**, describe the surface and set a seed or leave **Randomize** on.
+3. Expand **Models** in the form to review the selected files. Keep **Create a PBR material from all five maps** enabled. Choose a destination, which defaults to `/Game/Comfy/Generated`.
+4. Press **Run**. Use the map tabs to inspect **base color**, **normal**, **roughness**, **ambient occlusion** and **16-bit height**. If you turned off **Import results when they finish**, click **Import**.
+5. Click **Show in Content Browser** and double-click the new material instance (`MI_…`) to inspect it on the preview sphere. To try it in your level, drag the instance onto a mesh or select a sphere and click **Replace on selection**. This replaces every material slot on the selected actors. Use **Revert** to restore the previous assignments.
 
-- [01 · Quick start](#01--quick-start)
-- [02 · Comfy Inputs](#02--comfy-inputs)
-- [03 · Backends](#03--backends)
-- [04 · In the editor](#04--in-the-editor)
-- [05 · Starter workflows](#05--starter-workflows)
-- [06 · Blueprint and Python](#06--blueprint-and-python)
-- [07 · Agents](#07--agents)
-- [08 · The ComfyUI extension](#08--the-comfyui-extension)
-- [09 · Architecture](#09--architecture)
-- [10 · Quality bar](#10--quality-bar)
-- [11 · Roadmap](#11--roadmap)
-- [12 · Troubleshooting](#12--troubleshooting)
-- [Building from source](#building-from-source)
-- [Contributing and feedback](#contributing-and-feedback)
-- [License](#license)
-- [Acknowledgements](#acknowledgements)
+The importer creates five textures, a parent material and an instance. Text to Material also keeps the generated source texture. Adjust `Tiling` and `HeightRatio` on the instance. Height drives parallax through `BumpOffset` and leaves the mesh geometry unchanged. For the two bundled Tatami workflows, Unreal enables **Flip Green Channel** on the normal texture to convert from +Y up. The source PNG stays intact. If you imported a material with an earlier build, enable this setting on its normal texture and save it. Imports identified only by map names keep the supplied orientation.
 
-## 01 · Quick start
+**Open in Graph** opens the original template in a new ComfyUI tab on Desktop or Cloud. Opening the form or the graph does not queue a run. In the image template, supply your own source image.
 
-| Step | What to do |
-| --- | --- |
-| Requirements | Unreal Engine 5.8 on Windows (Win64). One backend: Comfy Desktop or another local ComfyUI, or a Comfy account for Comfy Cloud. |
-| Install | Copy the plugin folder to `YourProject/Plugins/ComfyUnreal` and enable **Comfy for Unreal**. It also enables Epic's ToolsetRegistry and Python Editor Script plugins. |
-| Open Comfy Studio | Click the Comfy button in the level toolbar, or **Tools > Comfy Studio**. |
-| Connect a backend | Pick a backend in the status line. **Desktop** finds a running local ComfyUI. **Comfy Cloud** asks you to sign in, in the Graph view; no API key is needed. |
-| First run | In the Run view, pick **Seamless Texture**, type a surface such as `mossy cobblestone path`, and press **Run**. The texture imports to `/Game/Comfy/Generated`. |
+## Backends and accounts
 
-The full guide for testers is [docs/user/get-started.mdx](docs/user/get-started.mdx). It covers install, connecting each backend, running, using results and troubleshooting.
+Configure shared profiles in **Project Settings → Plugins → Comfy**. Desktop, Comfy Cloud and Comfy Router are available by default. Your active selection is saved per user. The picker and **Settings** move from the Home sidebar to the status line in the Run form and Graph.
 
-## 02 · Comfy Inputs
+| Profile | When to use it | Connection |
+| --- | --- | --- |
+| Desktop | Local or network ComfyUI | Native ComfyUI, default `http://127.0.0.1:8188`. Discovery checks configured Desktop ports, 8188 and 8000, plus 8189 when a local Desktop installation is detected. |
+| Comfy Cloud | Hosted workflow runs | `https://cloud.comfy.org` with Studio sign-in or a Comfy API key |
+| Deployment | A workflow deployed to Comfy API v2 | An HTTPS endpoint under `.run.comfy.app` and an API key |
+| Local API v2 | ComfyUI behind a separately running API proxy | Set the local profile's protocol to API v2 and supply the proxy URL. |
+| Comfy Router | A single partner model request | `https://api.comfy.org` and an API key. Use **Run Comfy Router Model**. Router has no workflow graph. |
 
-**Comfy Inputs** is a Blueprint variable type that holds a workflow and values for its inputs, like a saved App mode form. One generic node, **Run Comfy Workflow**, runs it. You don't generate a node per workflow, and there is nothing to regenerate when the workflow changes.
+**Sign in and switch workspaces.** Choose **Log in** on Home, complete sign-in in the embedded browser, then choose **Back to Studio**. Signing in leaves the current backend selected. Choose **Comfy Cloud** to run there. Click **Credits** to refresh your balance. Use the workspace menu to switch workspaces or **Log out**. Save Cloud graph edits first, since switching can reload the page. Keep Studio open until browser-backed jobs finish, then switch workspaces or sign out.
 
-| Feature | What it does |
-| --- | --- |
-| A workflow plus values | The variable names its workflow, so it knows the inputs. Connect it to the node's **Inputs** pin and leave the node's **Workflow** pin empty; the node runs the variable's workflow. |
-| A form in the Details panel | Pick a workflow in the variable's Default Value and the Details panel lists its inputs, as the Run view does: a text box per prompt, number fields, checkboxes, dropdowns for choices and models, and a texture picker for image inputs. Each row has a reset arrow, and every change can be undone. |
-| Values per actor | Make the variable **Instance Editable** and each placed actor shows the same form, so a designer can give each actor its own prompt without opening the Blueprint. |
-| Name checks | A name the workflow doesn't have shows as a red row with a **Remove** button. At run time, a misspelled name or a value of the wrong type fails the run before anything is sent: `Seamless Texture has no input named "promt"`, then the list of its inputs. |
-| Defaults stay | An input left out keeps the workflow's own value. Seeds are the exception: an unset seed gets a new seed on every run. |
-| Changed at runtime | **Set Text**, **Set Int**, **Set Float**, **Set Bool**, **Set Seed**, **Set File**, **Set Texture** and **Set Asset** (Comfy Inputs) each return the inputs with one value changed, so they chain without exec wires. **Get Comfy Input** and **Clear Comfy Input** read and remove one value. |
+**Credentials.** The embedded session lives in `Saved/Comfy/Browser`. Signing out or switching workspaces leaves configured API keys unchanged. For the official services, set `COMFY_API_KEY` or enter your [API key](https://platform.comfy.org/profile/api-keys) in **Editor Preferences → Plugins → Comfy**. A valid API key takes precedence over the browser session. Cloud and deployment profiles with a **Project ID** require a key. For other origins, configure a dedicated environment variable. Local Partner Nodes also require **Send Partner Node Key** on a trusted, fixed endpoint.
 
-The texture pad from the tutorial, as wired in the test on Comfy Cloud:
+**Credit use.** Cloud, deployments, Router and local Partner Nodes can spend credits. Profiles allow spending by default. Disable **Allow Credit Spend** on a profile to block paid runs. With spending disabled, Unreal checks the local server’s node catalog before upload and rejects unknown or paid nodes. Use trusted backends. See [routing, credentials and spending](docs/INTEGRATIONS.md) for details.
 
-```text
-Trigger: On Component Begin Overlap
-  -> Cast To Character
-  -> Branch (NOT IsGenerating) -> Set IsGenerating = true
-  -> Set Text (Comfy Inputs)  [Inputs: PadInputs, Name: "prompt", Value: Random Array Item of Prompts]
-  -> Run Comfy Workflow       [Workflow: empty, Inputs: from Set Text, Backend: Active backend]
-       On Completed -> Load Texture From Job [Job]
-                    -> Set Texture Parameter Value [CubeMaterial, "BaseColor"]
-                    -> Set IsGenerating = false
-       On Failed    -> Print String [Job > Error Message] -> Set IsGenerating = false
-```
+## Starter workflows
 
-Step-by-step: [docs/user/tutorial-texture-pad.mdx](docs/user/tutorial-texture-pad.mdx).
+All eight starters ship as assets in `/ComfyUnreal/Workflows`. Enable **Show Plugin Content** in the Content Browser to find them. Check model and node availability on the chosen backend.
 
-### Where input definitions come from
+| Template | Asset name | Result |
+| --- | --- | --- |
+| Text to Material | `image_tatami_t2mat` | MiniMax H3 source texture and five Tatami maps |
+| Image to Material | `image_tatami_i2mat` | Five Tatami maps from an existing image |
+| Seamless Texture | `texture_seamless` | Surface texture from a prompt with FLUX.2 Klein |
+| Texture Restyle | `texture_restyle` | Edited copy of a texture from an instruction with FLUX.2 Klein |
+| Texture Upscale | `texture_upscale` | Higher-resolution image with Real-ESRGAN |
+| Sound Effect | `audio_sound_effect` | Sound effect or ambience up to 47 seconds with Stable Audio Open |
+| Music Track | `audio_music` | Instrumental music or vocals with ACE-Step 1.5 |
+| Image to Mesh | `mesh_image_to_mesh` | Untextured static mesh from one image with Hunyuan3D |
 
-A Comfy Workflow asset is a ComfyUI `Export (API)` graph plus a manifest, stored in `workflow.extra.comfy_unreal` and specified in [docs/MANIFEST.md](docs/MANIFEST.md). When a graph comes in, the plugin uses the first of these that exists:
+### Bring your own workflow
 
-| Source | What it gives |
-| --- | --- |
-| The manifest | Inputs a workflow author exposed with the ComfyUI extension (section 08), or that a starter workflow lists: label, type, node, widget, tooltip, preferred models. |
-| ComfyUI App mode | The inputs chosen in ComfyUI's App mode (`extra.linearData`). |
-| Detection | Load Image, Audio and Video nodes become file inputs; Save and Preview nodes become outputs. Widgets with well-known names become inputs: text and prompt fields, seed, steps, cfg, denoise, width, height, batch size, seconds, duration, length, and the checkpoint, UNet and LoRA loaders. Other widgets keep the value saved in the graph. |
+- In **Graph**, select **Send to Unreal** to save the graph under `/Game/Comfy/Workflows`. To import a JSON file in the Content Browser, use ComfyUI's **Export (API)** format.
+- Studio uses a portable [`comfy_interface` manifest](docs/MANIFEST.md) for named inputs, presets and outputs. It also reads older `comfy_unreal` and `manifest` tags, App mode choices and detected graph inputs. The optional separate ComfyUI extension can expose widgets, tag outputs and publish a server workflow library.
+- **Workflows** lists project and server workflows. **Recents** reopens earlier jobs. The project stores job records and outputs in `Saved/Comfy/Jobs`. Review prompts, filenames and identifiers in job history and imported asset metadata before sharing.
 
-### Input types
+## Unreal Canvas
 
-| Type | In the form and on the node |
-| --- | --- |
-| String, Text | A text box. Text is multi-line, for prompts. |
-| Int | A whole number. |
-| Float | A number. |
-| Bool | A checkbox. |
-| Seed | A whole number; `-1` or unset means a new seed every run. |
-| File | An image, audio or mesh file. Image inputs take a texture or render target; others take a path. |
-| Enum | A dropdown of the input's choices. |
-| Model | A dropdown of model files from the connected backend. Empty means **Auto**. |
+The optional **Run Comfy Workflow** node runs in the **web Graph** of Epic's experimental Unreal Canvas. The extension targets Canvas server 1.1.0 and plugin API 1.83.0. The separate native Slate graph editor does not load this extension.
 
-**Model inputs travel between machines.** A Model input lists the files the connected backend has and picks the first match from the manifest's `prefer` list, exact filename first, then substring. `family` says what kind of model fits, for example `flux-vae`. When the backend has none of the preferred files, the run stops before anything is sent and names the missing file; a `download` block in the manifest adds a **Download** button.
+1. Enable **Unreal Canvas** alongside **Comfy for Unreal** and restart. In Canvas, review **Settings → Extensions → Plugins → Comfy for Unreal** and choose **Allow**.
+2. Connect Canvas to the same editor and confirm Python access. Add **Run Comfy Workflow** to a web Graph, then choose **Refresh workflows and pins**.
+3. Select a workflow and backend. Wire inputs or enter values, connect an output and click **Run this node**. The card also returns a **Comfy job ID**.
 
-**Source** tells the Run view where to fill an input from: `Constant` (the form), `Prompt` (the main text box), `SelectedTextures`, `SelectedMeshes` or `ViewportCapture`.
+**Allow credits** starts off. Paid jobs need permission on both the node and the backend profile. See the [Canvas setup and troubleshooting guide](docs/UNREAL_CANVAS.md) for file pins, workflow revisions and connection options.
 
-## 03 · Backends
+## Blueprints, Python and C++
 
-Backends are named profiles in **Project Settings > Plugins > Comfy**, with one active per user. The Run nodes' **Backend** pin chooses **Active backend**, **Desktop**, **Comfy Cloud** or **Comfy Router**. Each choice uses the profile of that kind, so the same Blueprint runs on any machine.
+### Blueprints
 
-| Backend | Connects to | Sign-in | Custom nodes | Cost |
-| --- | --- | --- | --- | --- |
-| Desktop | Comfy Desktop, portable ComfyUI or any local install, through its native routes (`/prompt`, `/history`, `/view`, `/ws`). Default `http://127.0.0.1:8188`; Studio also tries 8000, 8188 and the ports in Comfy Desktop's installations. | None | Whatever that install has | Free; uses your GPU |
-| Comfy Cloud | `https://cloud.comfy.org`, Comfy API v2 | Sign in from the Graph view, or an API key | None; Cloud loads no custom nodes | Comfy Credits; free runs shown in the status line |
-| API deployment | `{deployment}.run.comfy.app`, Comfy API v2, built with `comfy build` and `comfy deploy` | API key | What the deployment was built with | Credits, billed while running. Not tested. |
-| Comfy Router | `https://api.comfy.org`, single partner-model calls, no workflow graph | API key | Not applicable | Credits |
+Place **Run Comfy Workflow** and choose a **Workflow** asset to expose its typed pins. The async node passes the job to **On Progress**, **On Completed** and **On Failed**. For an image, call **Load Texture From Job** with the output name, such as `basecolor` for Tatami or `albedo` for Seamless Texture. Use **Create Material From Job** in an Editor Utility Blueprint to build and save a material.
 
-**Keys never go in project config.** The plugin reads a key from the profile's environment variable (`COMFY_API_KEY` by default), then `COMFY_CLOUD_API_KEY` (comfy-cli's workspace key), then a key set for the session, then **Editor Preferences > Plugins > Comfy**. A key the server refuses is remembered by its hash and skipped until it changes. On Comfy Cloud, Studio then runs with the sign-in.
+To reuse a form, create a **Comfy Inputs** variable, select its workflow in **Default Value**, then connect it to **Inputs** and leave the node's **Workflow** pin empty. **Instance Editable** lets designers change values per actor. Chain **Set Text**, **Set Seed** or **Set Texture** to override individual fields. An unset or negative seed randomizes on each run. See the [texture pad tutorial](docs/user/tutorial-texture-pad.mdx).
 
-**Signing in to Comfy Cloud.** Studio injects a small bridge script, `Resources/Bridge/comfy_unreal_page.js`, into the Cloud page. Unreal's calls run inside the page with the page's own sign-in, so the session token never leaves the page and nothing is stored in the project or logs. The status line shows the account, free runs and credits. This depends on Comfy Cloud frontend internals and has not yet been reviewed by the Comfy Cloud team.
+### Python
 
-## 04 · In the editor
-
-Comfy Studio is one tab with a status line and two views.
-
-<img src="docs/design/img/run-cloud.jpg" alt="Comfy Studio's Run view on Comfy Cloud: a Seamless Texture form on the left, a brick wall with vines in the preview, and the Import, Replace on selection, Revert, Show in Content Browser and Open in Graph actions" width="720">
-
-*The Run view on October 24, after a Comfy Cloud run through the sign-in. This shot predates the current starter workflows.*
-
-| View or area | What it does |
-| --- | --- |
-| Status line | The Run and Graph switch, the backend picker, a connection dot with a summary (on Cloud, the account and credits), the running-jobs count, Check or Retry, and Settings. |
-| Run view | Laid out like ComfyUI's App mode. Pick a workflow from the library ("What do you want to make?") or the picker. Each input is a card built from the workflow. Presets fill the form with a working example. A model card says when the backend lacks a file. |
-| In Unreal options | Import results when they finish, make a material from images, make it tileable with a derived normal map, and the destination folder. |
-| Gallery and actions | A large preview and a strip of results with progress. **Import**, **Replace on selection** (puts the material on every slot of the selected actors), **Revert**, **Show in Content Browser** and **Open in Graph**. Sounds play in place. |
-| Project runs | Every run is kept as `job.json` beside its outputs in `Saved/Comfy/Jobs` and listed newest first. Opening one shows the result and puts its workflow and inputs back in the form. |
-| Graph view | The active backend's ComfyUI frontend in Unreal's embedded browser. **Send to Unreal** saves the open graph as a Comfy Workflow asset. Sign-ins persist in `Saved/Comfy/Browser`. |
-
-Every imported asset carries its provenance: the workflow, inputs, seed, backend and job that made it. Assigning a material can be undone with **Revert** or Ctrl+Z.
-
-## 05 · Starter workflows
-
-Six starters ship with the plugin. Each uses ComfyUI core nodes only and models that are all on Comfy Cloud, so the same file runs on Cloud and on a local ComfyUI. The editor saves each one as an asset in the plugin's `Content/Workflows` folder (`/ComfyUnreal/Workflows`), so Blueprints can reference them.
-
-| Starter | Asset | Makes | Model | Local download |
-| --- | --- | --- | --- | --- |
-| Seamless Texture | `texture_seamless` | A surface texture from a prompt | FLUX.2 Klein 4B | about 11.6 GB (3 files) |
-| Texture Restyle | `texture_restyle` | A changed copy of a selected texture | FLUX.2 Klein 4B edit | same files |
-| Texture Upscale | `texture_upscale` | A larger copy of a selected texture | Real-ESRGAN x4 | 67 MB |
-| Sound Effect | `audio_sound_effect` | A sound effect or ambience, up to 47 s | Stable Audio Open 1.0 | 5.8 GB (2 files) |
-| Music Track | `audio_music` | A music track, instrumental by default | ACE-Step 1.5 turbo | 10 GB |
-| Image to Mesh | `mesh_image_to_mesh` | An untextured static mesh from one image | Hunyuan3D 2.0 | 4.9 GB |
-
-Comfy Cloud has every model. On a local ComfyUI without a file, the model card names it and offers **Download**, and Run stops before sending anything.
-
-All six were validated offline against Comfy Cloud's node specs (node classes, required inputs, link types, combo values and model names). Only Seamless Texture has run end to end, on Comfy Cloud. The JSON in `Resources/Workflows` is generated: edit [tools/build_starter_workflows.py](tools/build_starter_workflows.py) and run `python tools/build_starter_workflows.py`.
-
-## 06 · Blueprint and Python
-
-| Node or function | What it does |
-| --- | --- |
-| **Run Comfy Workflow** | An async node with **On Progress**, **On Completed** and **On Failed**, each passing the **Job**. Set its **Workflow** pin and it grows one typed pin per input; leave it empty and connect a Comfy Inputs instead. The right-click menu has one **Run &lt;workflow&gt;** entry per workflow asset, such as **Run Seamless Texture**. Each places the same node with **Workflow** set. |
-| **Backend** pin | **Active backend** (the one selected in Studio), **Desktop**, **Comfy Cloud** or **Comfy Router**. |
-| **Load Texture From Job**, **Load Sound From Job** | Load a result at runtime, with no editor needed. Leave the output name empty to take the first result of that kind. |
-| **Run Comfy Workflow (String Map)** | The older node, which takes a map of strings. Kept unchanged. |
-| **Run Comfy Router Model** | Calls one partner model through Comfy Router. Spends credits. |
-| Editor functions | **Import Job Outputs**, **Create Material From Job**, **Assign Material To Selected Actors**, **Capture Active Viewport**, **Get Provenance** and **Open Studio**, for Editor Utility Blueprints. |
-
-The node compiles to plain runtime calls, so a packaged game needs only the ComfyCore module. For a shipped game, keep API keys on your own server, not in the client.
-
-**Python.** The subsystem and libraries are reflected to Python automatically:
+This editor example runs **Seamless Texture** on the local Desktop profile with credit use disabled. Install the workflow's models first.
 
 ```python
 import unreal
 
 comfy = unreal.get_engine_subsystem(unreal.ComfySubsystem)
 workflow = unreal.ComfyEditorLibrary.find_workflow("texture_seamless")
-job = comfy.run_workflow(workflow, {"prompt": "weathered red brick"}, "Comfy Cloud")
+if workflow is None:
+    raise RuntimeError("Seamless Texture is missing from the workflow library")
+
+job = comfy.run_workflow_checked(
+    workflow, {"prompt": "weathered red brick"}, "Desktop", False
+)
+print(job.job_id, job.get_state_text())
 ```
 
-`run_workflow` takes the workflow asset, a map of input names to values, and a backend profile name (`None` uses the active backend). It returns a `ComfyJob`.
+The call returns immediately. Check `job.succeeded()` on a later tick or open **Recents**. A failed job exposes `job.error_message`. A successful job exposes `job.outputs` and `job.get_provenance_json()`. Keep the editor thread free while the job runs.
 
-**C++:**
+### C++
 
-```cpp
-UComfyJob* Job = UComfySubsystem::Get()->RunWorkflow(Workflow, { { TEXT("prompt"), TEXT("mossy cobblestone") } });
-Job->OnFinishedNative.AddLambda([](UComfyJob* Done)
-{
-	if (Done->Succeeded())
-	{
-		UTexture2D* Texture = UComfyRuntimeLibrary::LoadTextureFromJob(Done, TEXT("albedo"));
-	}
-});
-```
+Add `ComfyCore` to your module dependencies. Use `UComfySubsystem::Get()->RunWorkflowChecked` to make the spending decision explicit. Check `Job->IsFinished()` for an immediate failure before subscribing to `Job->OnFinishedNative`. Use `Job->GetOutput` to look up a named result and `Job->Outputs` for the full batch. Asset creation through `UComfyEditorLibrary` requires `ComfyEditor` in an editor target.
 
-## 07 · Agents
+## Unreal MCP
 
-The ComfyAgent module registers `ComfyAgent.ComfyToolset` with Epic's ToolsetRegistry. Unreal MCP's `list_toolsets`, `describe_toolset` and `call_tool` expose it, with no extra server.
+With Epic's Unreal MCP connected to your editor, use `list_toolsets` and `describe_toolsets` to inspect `ComfyAgent.ComfyToolset`. Use `call_tool` with the argument names returned by your editor.
 
-| Group | Tools |
+| Step | Tools |
 | --- | --- |
-| Backends | `ListBackends`, `CheckBackend`, `SetActiveBackend` |
-| Workflows | `ListWorkflows`, `DescribeWorkflow`, `ImportWorkflow` |
-| Jobs | `RunWorkflow`, `WaitForJob`, `GetJob`, `ListJobs`, `CancelJob` |
-| Results | `ImportJobOutputs`, `CreateMaterialFromJob`, `GenerateMaterial` |
-| Comfy Router | `ListRouterModels`, `DescribeRouterModel`, `RunRouterModel` |
-| Editor | `OpenStudio` |
+| Check the active service | `ListBackends`, `CheckBackend`, `SetActiveBackend` |
+| Find the workflow and its inputs | `ListWorkflows`, `DescribeWorkflow`, `ImportWorkflow` |
+| Start a run and follow it | `RunWorkflow`, `WaitForJob`, `GetJob`, `ListJobs`, `CancelJob` |
+| Create project assets | `ImportJobOutputs`, `CreateMaterialFromJob`, `GenerateMaterial` |
+| Use Router | `ListRouterModels`, `DescribeRouterModel`, `RunRouterModel` |
+| Show the editor panel | `OpenStudio` |
 
-These 18 tools follow these conventions:
+For **Image to Material**, check `Desktop` and describe `image_tatami_i2mat`. Pass the absolute path of an image accessible to the editor as `inputs.image`. For a project texture, export it to a PNG first. Call `RunWorkflow` with `backend` set to `Desktop` and `bAllowCreditSpend` set to `false`. Use the returned job ID with `WaitForJob` or `GetJob`. A wait timeout leaves the job running.
 
-- Tool names are PascalCase, the C++ function names. Parameters are camelCase as the registry exposes them, and every parameter is required (pass `""` for an empty string).
-- Every tool returns `{"returnValue": "<JSON>"}`. Long-running tools (`CheckBackend`, `WaitForJob`, `GenerateMaterial`, `ListRouterModels`, `DescribeRouterModel`) finish when the work does.
-- `DescribeWorkflow` returns the inputs as JSON Schema, with model choices as enums.
-- A run that would spend credits is refused until the agent passes `bAllowCreditSpend: true`, so the agent has to ask the user first.
+After success, call `CreateMaterialFromJob` with `bAssignToSelection` set to `false` to create the instance without changing any actors. Use `ImportJobOutputs` instead if you only want the textures. The default agent settings require confirmation before paid runs.
 
-One call from prompt to an assigned material:
+## Troubleshooting
 
-```json
-{
-  "toolset_name": "ComfyAgent.ComfyToolset",
-  "tool_name": "GenerateMaterial",
-  "arguments": { "prompt": "weathered red brick", "workflow": "", "bAssignToSelection": true, "bAllowCreditSpend": false }
-}
+| Symptom | What to check |
+| --- | --- |
+| Desktop reports **Not connected** | Start the local installation in Comfy Desktop and click **Retry**. For a specific server, set the profile's **Base URL** and disable **Find Local Comfy**. |
+| A model is missing | Expand **Models**, confirm the filename and place it in the indicated subfolder of the active installation's model directory. Click **Check** to refresh. |
+| Tatami slows down during a local run | Check GPU and system memory while Unreal is open. Try a 512 × 512 copy of your source texture first. After canceling, wait for Desktop to release the job before submitting another. |
+| Cloud uses a different workspace | Check whether the profile uses an API key or a Project ID. The workspace picker controls only the embedded session. |
+| A template opens but cannot run | Check the backend's node catalog and model list. Cloud and local installations can offer different nodes and models. |
+| A workflow or its Blueprint entry is missing | Enable **Show Plugin Content** and inspect `/ComfyUnreal/Workflows`. For custom workflows, verify that you imported the API graph. |
+| Runtime audio fails to load | The runtime loader expects 16-bit PCM WAV. The audio starters produce FLAC files for editor import. |
+
+See the [Studio guide](docs/user/get-started.mdx) for more on using results, saving graphs and troubleshooting connections.
+
+## Build from source
+
+Use a Windows C++ toolchain configured for UE 5.9. With the editor closed, put the source under `YourProject/Plugins/ComfyUnreal`, enable the `ComfyUnreal` plugin in the project, regenerate project files and build the project's **Development Editor** target for **Win64**. Restart the editor after replacing native binaries.
+
+For a separate Win64 package, run the following in PowerShell from the repository root. Set `UE_ROOT` to your UE 5.9 installation directory. This command gives the package its own folder under `%TEMP%`.
+
+```powershell
+$plugin = (Resolve-Path .\ComfyUnreal.uplugin).Path
+$out = Join-Path $env:TEMP ("ComfyUnreal-" + [guid]::NewGuid())
+& "$env:UE_ROOT\Engine\Build\BatchFiles\RunUAT.bat" BuildPlugin "-Plugin=$plugin" "-Package=$out" -TargetPlatforms=Win64
 ```
 
-## 08 · The ComfyUI extension
+Keep `Content` and `Resources` with the binaries. Canvas needs `Content/Python` and `Resources/UnrealCanvas`. The Tatami cards use `Resources/Templates`, `Resources/Workflows` and `Resources/Icons/Tatami`.
 
-**Comfy for Unreal** is a separate ComfyUI custom node pack, licensed GPL-3.0, in its own repository. It has no compute nodes. It lets a workflow author:
+### Source layout
 
-- mark which inputs Unreal may set (**Comfy for Unreal > Expose input to Unreal**), with a label, type and source;
-- tag what each output becomes (**Tag output for Unreal**): a texture slot such as Base Color, Normal or ORM, or an image, sound, music or mesh;
-- send the workflow to Unreal with a name, type, description, group and thumbnail, and keep a library of tagged workflows on the ComfyUI server.
-
-The tags live in `workflow.extra.comfy_unreal`, the same manifest the plugin reads. Because the pack adds tags and no nodes, a tagged workflow still runs unchanged on Comfy Cloud, even though Cloud can't load the extension.
-
-The design follows NVIDIA RTX Remix 1.6, which tags ComfyUI workflows for its toolkit the same way.
-
-| State | Notes |
+| Module | Responsibility |
 | --- | --- |
-| Built | The extension's code is in its own repository and has no public remote yet. |
-| Not yet loaded in a test | Linked into Comfy Desktop's `custom_nodes`; it loads the next time that ComfyUI starts. |
-| Comfy Cloud | Cloud loads no custom nodes. Injecting the extension's frontend into the Cloud page is proposed, not built. |
+| [ComfyCore](Source/ComfyCore) | Runtime workflows, input binding, backend clients, job history, output provenance and loaders |
+| [ComfyBlueprint](Source/ComfyBlueprint) | The **Run Comfy Workflow** node and typed pins, compiled into runtime input bindings |
+| [ComfyEditor](Source/ComfyEditor) | Comfy Studio, Details forms, workflow assets, texture imports and material graphs |
+| [ComfyAgent](Source/ComfyAgent) | Editor tools exposed to Unreal MCP via ToolsetRegistry |
 
-## 09 · Architecture
+The [Unreal Canvas extension](Resources/UnrealCanvas/comfy-unreal) calls the [Python adapter](Content/Python/comfy_unreal_canvas.py) in the selected editor. Both the adapter and the native tools use the same Comfy subsystem.
 
-| Module | Type | What's in it |
-| --- | --- | --- |
-| ComfyCore | Runtime | Settings, the workflow asset, jobs and run history, the backends (native, API v2, Router, Cloud page bridge), the subsystem, Comfy Inputs and the async actions, runtime loaders, image helpers, provenance |
-| ComfyBlueprint | UncookedOnly | The Run Comfy Workflow node: one pin per workflow input, compiled to Comfy Inputs calls |
-| ComfyEditor | Editor | Comfy Studio (Run and Graph views), the workflow importer, output import, the PBR material builder, the Comfy Inputs Details form, pin dropdowns, starter assets |
-| ComfyAgent | Editor | `UComfyToolset`, registered with the ToolsetRegistry for Unreal MCP |
+## Developer checks
 
-```mermaid
-flowchart LR
-  subgraph Surfaces
-    S[Comfy Studio]
-    B[Blueprint]
-    P[Python]
-    A[Agents via Unreal MCP]
-  end
-  S --> C[ComfyCore]
-  B --> C
-  P --> C
-  A --> C
-  C --> N["Native adapter<br/>/prompt, /history, /view, /ws"]
-  C --> V["Comfy API v2<br/>Cloud, deployments"]
-  C --> R[Comfy Router]
-  N --> D[Comfy Desktop or local ComfyUI]
-  V --> Cloud[Comfy Cloud]
-  D --> O[Unreal assets<br/>textures, materials, sounds, meshes]
-  Cloud --> O
-  R --> O
+Run these checks from the source checkout with Python 3.10 or newer and Node.js 22.15 or newer.
+
+```powershell
+python -B tools/build_starter_workflows.py --check
+python -B tools/build_tatami_workflows.py --check
+node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs tools/test_template_bridge.mjs
 ```
 
-| Folder | What's in it |
-| --- | --- |
-| `Resources/Workflows` | Starter workflow JSON, generated by `tools/build_starter_workflows.py` |
-| `Content/Workflows` | The starters saved as Comfy Workflow assets |
-| `Resources/Bridge` | The script Studio injects into the Comfy Cloud page |
-| `docs/user` | Tester docs (Mintlify MDX) |
-| `docs/design` | The design doc; `build.py` turns the template into the self-contained `comfy-for-unreal.html` |
+Use `Automation RunTests Comfy.` in the console of a disposable editor project. Check the individual results in the Output Log. See the [backend loopback tests](docs/INTEGRATIONS.md#reproduce-the-checks), [SDK conformance coverage](Tests/Conformance/coverage.json) and [Canvas checks](docs/UNREAL_CANVAS.md#developer-checks).
 
-The API outline is in [docs/SPEC.md](docs/SPEC.md), and the design, journeys and decisions are in [docs/design/comfy-for-unreal.html](docs/design/comfy-for-unreal.html).
+The UE 5.9 Win64 checks cover workflow binding, backend handling, Studio navigation and five-map import. Both Tatami prompts passed validation against ComfyUI 0.49.2. A live Image to Material run through Unreal MCP and Comfy Desktop generated all five maps from a 512 × 512 texture. We verified the map bindings and previewed the material on a sphere in Unreal. The importer tests use known pixel values to check map assignments and 16-bit height precision. These checks do not establish inference speed, GPU requirements or model availability on hosted profiles.
 
-## 10 · Quality bar
+When reporting a problem, include the editor and ComfyUI versions, backend kind, workflow, steps and relevant error text. Remove API keys, cookies, private paths and prompts from logs before sharing.
 
-| Bar | State | Notes |
-| --- | --- | --- |
-| Runs any workflow on any machine | Partial | Any `Export (API)` graph imports. A workflow with custom nodes runs only where they're installed, and Comfy Cloud has none. Detection covers a fixed list of widget names. Win64 only. |
-| Fails loudly | Partial | Name and type checks and the missing-model check stop a run before sending, with a message. Clear messages for out of credits (402) and missing node classes are still to build. |
-| Never blocks the editor | Built | Jobs run in the background with progress events. Not measured under load. |
-| Undo | Built | **Revert** and Ctrl+Z after **Replace on selection**; undo in the Comfy Inputs form. |
-| Never spends silently | Partial | Credits show in the status line. Agent tools refuse to spend without `bAllowCreditSpend`. A cost estimate before Run is still to build, and Blueprint and Python runs don't ask. |
-| Never leaks keys | Built | Keys are never written to project config. The Cloud sign-in token stays in the page. |
-| Doesn't fight your machine | Built | Studio finds a running ComfyUI on known ports and never starts or stops it. |
-| Tested | Partial | Manual tests on one PC (see the status note). No automated tests yet; mock-backend tests are planned. |
-| Documented | Draft | [Get started](docs/user/get-started.mdx), the [tutorial](docs/user/tutorial-texture-pad.mdx), [SPEC](docs/SPEC.md) and the [design doc](docs/design/comfy-for-unreal.html). Screenshots for the docs are still to take. |
+## License and acknowledgements
 
-## 11 · Roadmap
+The repository currently has no root license file. The [SDK fixtures and derived code](Tests/Conformance/LICENSE) and [Tatami templates and previews](Resources/Templates/README.md) retain their respective MIT notices. The separate ComfyUI extension is GPL-3.0.
 
-| When | Milestone | Scope |
-| --- | --- | --- |
-| Oct 26 – 31 | Alpha | Install on a clean machine, run every starter on Comfy Cloud and Comfy Desktop, Cloud bridge failure cases, a feedback channel. |
-| Nov 1 – 7 | Alpha fixes | Tester fixes, save from the Cloud page, an extension install route, cost before Run, a sample project. |
-| Nov 8 – 11 | Beta | A release of the plugin and the extension, docs and a short video. |
-| Nov 12 on | The jam | Support and daily fixes during Epic's 2026 AI MegaJam. |
-| December | v1.0 | Fab and ComfyUI Manager listings, macOS and Linux, Sequencer and Movie Render Queue. |
-
-Also planned: typed output pins on the Blueprint node, in-game loading of the audio starters' FLAC output, textured and rigged meshes.
-
-## 12 · Troubleshooting
-
-| Problem | Try this |
-| --- | --- |
-| Desktop can't find ComfyUI | Start ComfyUI first. Studio tries the `Desktop` profile's URL, then ports 8000 and 8188, then the ports in Comfy Desktop's installations. A portable install started with `--port 8189`, or a Windows `netsh interface portproxy` rule that holds a port, needs the profile's URL set in **Project Settings > Plugins > Comfy**. Check with `netsh interface portproxy show all` and `netstat -ano \| findstr LISTENING`. A project can override the whole list in `Config/DefaultGame.ini` under `[/Script/ComfyCore.ComfySettings]`. |
-| Comfy Cloud refused the API key | See the key order in [03 · Backends](#03--backends). Studio remembers a refused key and runs with the Cloud sign-in instead when there is one. An environment variable reaches the editor only if whatever launched it started after the variable was set, so restart the launcher or start the editor from a new terminal. |
-| A model card says "Not found on this backend" | The backend lacks a file the workflow names. Download it into the folder the card shows, under `ComfyUI/models`, and click **Retry**. |
-| **Run &lt;workflow&gt;** isn't in the Blueprint menu | Check that the starter assets are in **Plugins > Comfy for Unreal Content > Workflows** (turn on **Show Plugin Content**). Or place **Run Comfy Workflow** and set its **Workflow** pin. |
-| A run ignores the values in a Comfy Inputs variable | A placed actor keeps its own copy of an **Instance Editable** variable once you change it there. Click the reset arrow on that actor, or set the values on the actor itself. |
-| A sound result won't load in game | The runtime loader needs 16-bit PCM WAV. The audio starters save FLAC, which imports fine in the editor. |
-
-## Building from source
-
-1. Copy this folder to `YourProject/Plugins/ComfyUnreal`.
-2. Regenerate project files and build the editor target.
-3. Enable **Comfy for Unreal**.
-4. Check the backends in **Project Settings > Plugins > Comfy**. The defaults are `Desktop` (`http://127.0.0.1:8188`, native protocol), `Comfy Cloud` (`https://cloud.comfy.org`) and `Comfy Router` (`https://api.comfy.org`).
-5. For Comfy Cloud, sign in from the Graph view, or make an API key at [platform.comfy.org](https://platform.comfy.org/profile/api-keys) and put it in `COMFY_API_KEY` or **Editor Preferences > Plugins > Comfy**. Deployments, Router and partner nodes need the key.
-
-To make the prebuilt zip that testers install:
-
-```text
-RunUAT BuildPlugin -Plugin=<path>/ComfyUnreal.uplugin -Package=<out> -TargetPlatforms=Win64
-```
-
-Then zip the output folder.
-
-## Contributing and feedback
-
-This is an internal alpha for Comfy Org testers. The feedback channel hasn't been chosen yet; until then, send reports to the plugin's owner. Each step in the [tutorial](docs/user/tutorial-texture-pad.mdx) says what you should see, so you can report anything that's different.
-
-## License
-
-**To be decided.** The plugin has no license file yet. The ComfyUI extension in its separate repository is GPL-3.0.
-
-## Acknowledgements
-
-- [ComfyUI](https://github.com/comfyanonymous/ComfyUI) and the [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend), which the Graph view embeds and whose design tokens Comfy Studio uses.
-- NVIDIA RTX Remix's ComfyUI integration, which guided the design of tagged workflows and the extension.
-- The toolbar, menu, tab and asset icon is the Comfy logo, resized from `comfy-icon-512.png` in the ComfyUI frontend (`comfyui_frontend_package` 1.53.10). It is Comfy Org's mark; confirm terms with Comfy Org before a public release.
+Thanks to [ComfyUI](https://github.com/Comfy-Org/ComfyUI) and the [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend) for the graph editor and design resources. The Comfy logo is Comfy Org's mark. NVIDIA RTX Remix's ComfyUI integration informed the workflow tagging design.

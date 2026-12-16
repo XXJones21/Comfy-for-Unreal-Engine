@@ -13,6 +13,7 @@ public class ComfyAgent : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
+			"AsyncFunctionResult",
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]

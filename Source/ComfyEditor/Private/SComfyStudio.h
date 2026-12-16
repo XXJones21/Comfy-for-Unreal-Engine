@@ -49,7 +49,11 @@ private:
 	int32 GetActiveJobCount() const;
 	void ShowView(const FString& View);
 	void OpenInGraph(const class UComfyWorkflow* Workflow);
+	void OpenTemplate(const FString& TemplateId);
 	void LoadCloudPageIfActive();
+	bool IsCloudActive() const;
+	void OpenCloudAccount();
+	EVisibility GetToolbarVisibility() const;
 
 	TArray<TSharedPtr<FName>> BackendOptions;
 	TSharedPtr<SComboBox<TSharedPtr<FName>>> BackendCombo;
@@ -58,6 +62,9 @@ private:
 	TSharedPtr<SWidgetSwitcher> ViewSwitcher;
 	TSharedPtr<SComfyRunView> RunView;
 	TSharedPtr<SComfyGraph> Graph;
+	// Keep the signed-in page alive when the user edits a local graph.
+	TSharedPtr<SComfyGraph> CloudGraph;
+	bool bAccountView = false;
 
 	/** The open panel, for SetActiveView. Comfy Studio is a single nomad tab. */
 	static TWeakPtr<SComfyStudio> Instance;

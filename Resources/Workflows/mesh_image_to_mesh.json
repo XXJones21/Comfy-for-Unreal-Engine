@@ -1,9 +1,8 @@
 {
- "comfy_unreal": {
+ "comfy_interface": {
   "version": 1,
   "display_name": "Image to Mesh",
   "category": "Mesh",
-  "group": "Starter",
   "description": "An untextured 3D mesh from one reference image, with Hunyuan3D 2.0. Imported as a Static Mesh. Use one centered object on a plain background.",
   "inputs": [
    {
@@ -12,8 +11,12 @@
     "node_id": "56",
     "input": "image",
     "type": "File",
-    "source": "SelectedTextures",
-    "tooltip": "A texture or image file showing one object on a plain background"
+    "tooltip": "A texture or image file showing one object on a plain background",
+    "hints": {
+     "unreal": {
+      "source": "SelectedTextures"
+     }
+    }
    },
    {
     "name": "octree_resolution",
@@ -56,7 +59,12 @@
     "node_id": "67",
     "kind": "Mesh"
    }
-  ]
+  ],
+  "hints": {
+   "unreal": {
+    "group": "Starter"
+   }
+  }
  },
  "prompt": {
   "54": {

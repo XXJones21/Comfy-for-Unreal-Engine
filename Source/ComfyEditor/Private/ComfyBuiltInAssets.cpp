@@ -7,10 +7,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "HAL/FileManager.h"
 #include "Interfaces/IPluginManager.h"
-#include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
-#include "Misc/SecureHash.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 
@@ -33,49 +31,58 @@ void ComfyBuiltInAssets::Sync()
 	int32 SavedCount = 0;
 	for (const FString& File : Files)
 	{
-		FString Json;
-		if (!FFileHelper::LoadFileToString(Json, *(Folder / File)))
+		FComfyBuiltInSource Source;
+		FString Error;
+		if (!Source.Read(Folder / File, Error))
 		{
+			UE_LOG(LogComfy, Warning, TEXT("Skipped built-in workflow %s: %s"), *File, *Error);
 			continue;
 		}
-		const FString Hash = FMD5::HashAnsiString(*Json);
 		const FString AssetName = FPaths::GetBaseFilename(File);
 		const FString PackageName = FString(UComfyWorkflow::BuiltInAssetPath) / AssetName;
 
-		UComfyWorkflow* Workflow = FPackageName::DoesPackageExist(PackageName)
+		const bool bExists = FPackageName::DoesPackageExist(PackageName);
+		UComfyWorkflow* Workflow = bExists
 			? LoadObject<UComfyWorkflow>(nullptr, *(PackageName + TEXT(".") + AssetName), nullptr, LOAD_NoWarn | LOAD_Quiet)
 			: nullptr;
-		if (Workflow && Workflow->BuiltInSourceHash == Hash)
+		if (Workflow && Workflow->BuiltInSourceHash == Source.Hash)
 		{
 			continue;
 		}
 
 		const FString Filename = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetAssetPackageExtension());
-		if (IFileManager::Get().FileExists(*Filename) && IFileManager::Get().IsReadOnly(*Filename))
+		// Only refresh assets this generator owns. Never replace an unrelated, unloadable or edited package.
+		if (Workflow ? Workflow->BuiltInSourceHash.IsEmpty() || Workflow->GetPackage()->IsDirty()
+			: bExists || FPaths::FileExists(Filename) || FindPackage(nullptr, *PackageName))
+		{
+			UE_LOG(LogComfy, Warning, TEXT("Skipping built-in workflow sync to preserve existing package %s."), *PackageName);
+			continue;
+		}
+		if (bExists && IFileManager::Get().IsReadOnly(*Filename))
 		{
 			UE_LOG(LogComfy, Warning, TEXT("Built-in workflow %s changed, but %s is read-only (checked in?). Studio uses the JSON until it's writable."), *File, *Filename);
 			continue;
 		}
 
-		const bool bNew = Workflow == nullptr;
-		UPackage* Package = bNew ? CreatePackage(*PackageName) : Workflow->GetPackage();
-		if (bNew)
-		{
-			Workflow = NewObject<UComfyWorkflow>(Package, FName(*AssetName), RF_Public | RF_Standalone | RF_Transactional);
-		}
-		FString Error;
-		if (!Workflow->SetGraphFromJson(Json, true, Error))
+		// Parse before creating a package so a malformed source cannot leave an empty asset behind.
+		if (!Workflow) Workflow = NewObject<UComfyWorkflow>();
+		if (!Source.ApplyTo(*Workflow, Error))
 		{
 			UE_LOG(LogComfy, Warning, TEXT("Skipped built-in workflow %s: %s"), *File, *Error);
 			continue;
+		}
+		UPackage* Package = bExists ? Workflow->GetPackage() : CreatePackage(*PackageName);
+		if (!bExists)
+		{
+			Workflow = DuplicateObject<UComfyWorkflow>(Workflow, Package, FName(*AssetName));
+			Workflow->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
 		}
 		if (Workflow->DisplayName.IsEmpty())
 		{
 			Workflow->DisplayName = FText::FromString(FName::NameToDisplayString(AssetName, false));
 		}
-		Workflow->BuiltInSourceHash = Hash;
 		Package->MarkPackageDirty();
-		if (bNew)
+		if (!bExists)
 		{
 			FAssetRegistryModule::AssetCreated(Workflow);
 		}

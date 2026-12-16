@@ -124,7 +124,7 @@ namespace ComfyTypes
 		}
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Node : ObjectInfo->Values)
 		{
-			const TSharedPtr<FJsonObject> NodeObject = Node.Value.IsValid() ? Node.Value->AsObject() : nullptr;
+			const TSharedPtr<FJsonObject> NodeObject = Node.Value.IsValid() && Node.Value->Type == EJson::Object ? Node.Value->AsObject() : nullptr;
 			const TSharedPtr<FJsonObject>* Input = nullptr;
 			if (!NodeObject.IsValid() || !NodeObject->TryGetObjectField(TEXT("input"), Input) || !Input)
 			{
@@ -139,12 +139,22 @@ namespace ComfyTypes
 				}
 				for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : (*Fields)->Values)
 				{
-					// A list input is [[choice, ...], {options}]; other inputs start with a type name.
+					// Both legacy [[choices], metadata] and V3 ["COMBO", {"options": [...]}] are in use.
 					const TArray<TSharedPtr<FJsonValue>>* Spec = nullptr;
 					const TArray<TSharedPtr<FJsonValue>>* Choices = nullptr;
-					if (!Field.Value.IsValid() || !Field.Value->TryGetArray(Spec) || Spec->Num() == 0 || !(*Spec)[0]->TryGetArray(Choices))
+					if (!Field.Value.IsValid() || !Field.Value->TryGetArray(Spec) || Spec->IsEmpty() || !(*Spec)[0])
 					{
 						continue;
+					}
+					if (!(*Spec)[0]->TryGetArray(Choices))
+					{
+						const TSharedPtr<FJsonObject>* Metadata = nullptr;
+						if ((*Spec)[0]->Type != EJson::String || (*Spec)[0]->AsString() != TEXT("COMBO")
+							|| Spec->Num() < 2 || !(*Spec)[1] || !(*Spec)[1]->TryGetObject(Metadata)
+							|| !(*Metadata)->TryGetArrayField(TEXT("options"), Choices))
+						{
+							continue;
+						}
 					}
 					TArray<FString> Names;
 					for (const TSharedPtr<FJsonValue>& Choice : *Choices)
@@ -155,7 +165,7 @@ namespace ComfyTypes
 							Names.Add(Name);
 						}
 					}
-					if (Names.Num() > 0)
+					if (Choices->IsEmpty() || !Names.IsEmpty())
 					{
 						OutOptions.Add(FString(Node.Key) + TEXT(".") + FString(Field.Key), MoveTemp(Names));
 					}

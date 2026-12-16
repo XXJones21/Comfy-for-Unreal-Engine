@@ -12,6 +12,7 @@
 #include "ComfySubsystem.h"
 #include "ComfyWorkflow.h"
 #include "ComfyWorkflowFactory.h"
+#include "Algo/AnyOf.h"
 #include "AssetImportTask.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
@@ -33,13 +34,17 @@
 #include "Interfaces/Interface_AssetUserData.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionBumpOffset.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Misc/App.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Dom/JsonObject.h"
@@ -61,7 +66,7 @@ namespace ComfyEditorPrivate
 		return Path;
 	}
 
-	static void SavePackagesOf(const TArray<UObject*>& Objects)
+	static bool SavePackagesOf(const TArray<UObject*>& Objects)
 	{
 		TArray<UPackage*> Packages;
 		for (UObject* Object : Objects)
@@ -71,10 +76,7 @@ namespace ComfyEditorPrivate
 				Packages.AddUnique(Object->GetOutermost());
 			}
 		}
-		if (Packages.Num() > 0)
-		{
-			UEditorLoadingAndSavingUtils::SavePackages(Packages, true);
-		}
+		return Packages.IsEmpty() || UEditorLoadingAndSavingUtils::SavePackages(Packages, true);
 	}
 
 	static FString JobSource(const UComfyJob* Job)
@@ -84,7 +86,7 @@ namespace ComfyEditorPrivate
 			// A run from the project's history knows its workflow only by name.
 			return !Job->ModelId.IsEmpty() ? Job->ModelId : !Job->WorkflowPath.IsEmpty() ? Job->WorkflowPath : Job->WorkflowSource;
 		}
-		return Job->Workflow->HasAnyFlags(RF_Transient) ? Job->Workflow->SourceFile : Job->Workflow->GetPathName();
+		return Job->WorkflowPath.IsEmpty() ? Job->Workflow->SourceFile : Job->WorkflowPath;
 	}
 
 	static void AttachProvenance(UObject* Asset, const UComfyJob* Job, const FString& OutputName)
@@ -99,7 +101,8 @@ namespace ComfyEditorPrivate
 
 		UComfyProvenanceUserData* Record = NewObject<UComfyProvenanceUserData>(Asset, NAME_None, RF_Public | RF_Transactional);
 		Record->Source = JobSource(Job);
-		Record->GraphHash = Job->Workflow ? Job->Workflow->GraphHash : FString();
+		Record->GraphHash = Job->GraphSha256;
+		Record->ProvenanceJson = Job->GetProvenanceJson();
 		Record->Backend = Job->Backend;
 		Record->JobId = Job->JobId;
 		Record->RemoteId = Job->RemoteId;
@@ -294,6 +297,20 @@ TArray<UComfyWorkflow*> UComfyEditorLibrary::GetAllWorkflows()
 		// Built-ins saved as assets are already in the list from the asset registry.
 		for (UComfyWorkflow* Workflow : Comfy->GetBuiltInWorkflows())
 		{
+			if (Workflow->HasAnyFlags(RF_Transient))
+			{
+				// A read-only generated asset can lag behind its bundled JSON. Show the fallback once.
+				const FString Package = FString(UComfyWorkflow::BuiltInAssetPath) / FPaths::GetBaseFilename(Workflow->SourceFile);
+				const int32 Index = Result.IndexOfByPredicate([&Package](const UComfyWorkflow* Asset)
+				{
+					return Asset->GetPackage()->GetName() == Package;
+				});
+				if (Index != INDEX_NONE)
+				{
+					Result[Index] = Workflow;
+					continue;
+				}
+			}
 			Result.AddUnique(Workflow);
 		}
 		Result.Append(Comfy->GetServerWorkflows());
@@ -356,6 +373,282 @@ TArray<UObject*> UComfyEditorLibrary::ImportFile(const FString& FilePath, const 
 	return Objects;
 }
 
+namespace ComfyEditorPrivate
+{
+	struct FTatamiMap
+	{
+		const TCHAR* Output;
+		const TCHAR* Parameter;
+		TextureCompressionSettings Compression;
+		EMaterialSamplerType Sampler;
+		EMaterialProperty Property;
+		bool bSource = false;
+		const TCHAR* Role = nullptr;
+
+		bool IsHeight() const { return !bSource && Property == MP_MAX; }
+	};
+
+	// TC_Grayscale reads red and retains G16 sources. Displacement compression reads alpha.
+	static const FTatamiMap TatamiMaps[] = {
+		{ TEXT("basecolor"), TEXT("BaseColor"), TC_Default, SAMPLERTYPE_Color, MP_BaseColor, false, TEXT("base_color") },
+		{ TEXT("normal"), TEXT("Normal"), TC_Normalmap, SAMPLERTYPE_Normal, MP_Normal },
+		{ TEXT("roughness"), TEXT("Roughness"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_Roughness },
+		{ TEXT("ao"), TEXT("AmbientOcclusion"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_AmbientOcclusion, false, TEXT("ambient_occlusion") },
+		{ TEXT("height"), TEXT("Height"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_MAX },
+		{ TEXT("texture"), TEXT("Source"), TC_Default, SAMPLERTYPE_Color, MP_MAX, true }
+	};
+
+	static bool IsTatamiSource(const FString& Path)
+	{
+		FString Id = FPaths::GetBaseFilename(Path);
+		Id.RemoveFromStart(TEXT("CW_"));
+		return Id.Equals(TEXT("image_tatami_i2mat"), ESearchCase::IgnoreCase)
+			|| Id.Equals(TEXT("image_tatami_t2mat"), ESearchCase::IgnoreCase);
+	}
+
+	static bool HasTatamiSource(const UComfyJob& Job)
+	{
+		return IsTatamiSource(Job.WorkflowSource) || IsTatamiSource(Job.WorkflowPath)
+			|| (Job.Workflow && (IsTatamiSource(Job.Workflow->SourceFile) || IsTatamiSource(Job.Workflow->GetName())));
+	}
+
+	static bool MatchesMap(const FComfyOutputFile& File, const FTatamiMap& Map)
+	{
+		return File.Kind == EComfyOutputKind::Image && (File.Name.Equals(Map.Output, ESearchCase::IgnoreCase)
+			|| File.Role.Equals(Map.Output, ESearchCase::IgnoreCase)
+			|| (Map.Role && File.Role.Equals(Map.Role, ESearchCase::IgnoreCase)));
+	}
+
+	static bool BuildTatamiGraph(UMaterial* Material, const TArray<UTexture2D*>& Textures, FString& OutError)
+	{
+		using Editor = UMaterialEditingLibrary;
+		using Sample = UMaterialExpressionTextureSampleParameter2D;
+		using Scalar = UMaterialExpressionScalarParameter;
+		auto* UV = Editor::CreateMaterialExpression(Material, UMaterialExpressionTextureCoordinate::StaticClass(), -1500, 0);
+		auto* Tiling = Cast<Scalar>(Editor::CreateMaterialExpression(Material, Scalar::StaticClass(), -1500, 180));
+		auto* Scale = Cast<UMaterialExpressionMultiply>(Editor::CreateMaterialExpression(Material, UMaterialExpressionMultiply::StaticClass(), -1240, 60));
+		auto* Ratio = Cast<Scalar>(Editor::CreateMaterialExpression(Material, Scalar::StaticClass(), -980, 480));
+		auto* Bump = Cast<UMaterialExpressionBumpOffset>(Editor::CreateMaterialExpression(Material, UMaterialExpressionBumpOffset::StaticClass(), -680, 60));
+		if (!UV || !Tiling || !Scale || !Ratio || !Bump) return false;
+		Tiling->ParameterName = TEXT("Tiling");
+		Tiling->DefaultValue = 1.f;
+		Scale->A.Connect(0, UV);
+		Scale->B.Connect(0, Tiling);
+		Ratio->ParameterName = TEXT("HeightRatio");
+		Ratio->DefaultValue = 0.02f;
+		Bump->Coordinate.Connect(0, Scale);
+		Bump->HeightRatioInput.Connect(0, Ratio);
+
+		for (int32 Index = 0; Index < Textures.Num(); ++Index)
+		{
+			const FTatamiMap& Map = TatamiMaps[Index];
+			if (Map.bSource) continue;
+			const bool bHeight = Map.IsHeight();
+			auto* Node = Cast<Sample>(Editor::CreateMaterialExpression(Material, Sample::StaticClass(),
+				bHeight ? -980 : -360, bHeight ? 120 : Index * 310 - 350));
+			if (!Node) return false;
+			Node->ParameterName = Map.Parameter;
+			Node->Texture = Textures[Index];
+			Node->SamplerType = Map.Sampler;
+			if (bHeight)
+			{
+				Node->Coordinates.Connect(0, Scale);
+				Bump->Height.Connect(1, Node); // R, sampled before the parallax offset.
+			}
+			else
+			{
+				Node->Coordinates.Connect(0, Bump);
+				if (!Editor::ConnectMaterialProperty(Node, Map.Compression == TC_Grayscale ? TEXT("R") : TEXT("RGB"), Map.Property))
+					return false;
+			}
+		}
+		if (FApp::CanEverRender())
+		{
+			const TArray<FString> Errors = Editor::RecompileMaterial(Material);
+			if (!Errors.IsEmpty())
+			{
+				OutError = FString::Join(Errors, TEXT("\n"));
+				return false;
+			}
+		}
+		else
+		{
+			// The commandlet can build and validate the graph without a shader compiler.
+			Material->PostEditChange();
+		}
+		return true;
+	}
+
+	static TArray<UObject*> ImportTatami(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
+		const FComfyMaterialOptions* Options, FString& OutError, bool bSave)
+	{
+		OutError.Reset();
+		if (!Job || !Job->Succeeded())
+		{
+			OutError = TEXT("Tatami needs a successful job with downloaded maps.");
+			return {};
+		}
+		const FString Folder = ResolveDestination(DestinationPath);
+		if (!FPackageName::IsValidLongPackageName(Folder / TEXT("Tatami")))
+		{
+			OutError = TEXT("Choose a writable Content Browser destination for Tatami.");
+			return {};
+		}
+
+		// Decode and check the entire set before creating any package. Use the PNG samples
+		// directly, bypassing automatic normal detection, color conversion and retiling.
+		TArray<FImage> Images;
+		TArray<const FComfyOutputFile*> Files;
+		for (const FTatamiMap& Map : TatamiMaps)
+		{
+			const FComfyOutputFile* Found = nullptr;
+			for (const FComfyOutputFile& File : Job->Outputs)
+			{
+				if (!MatchesMap(File, Map)) continue;
+				if (Found || Files.Contains(&File))
+				{
+					OutError = FString::Printf(TEXT("Ambiguous Tatami output for %s. Use one set of maps per run."), Map.Output);
+					return {};
+				}
+				Found = &File;
+			}
+			if (!Found && Map.bSource) continue;
+			FImage Image;
+			if (!Found || !FImageUtils::LoadImage(*Found->LocalPath, Image) || Image.NumSlices != 1)
+			{
+				OutError = FString::Printf(TEXT("Missing or unreadable Tatami %s image."), Map.Output);
+				return {};
+			}
+			if (!Map.bSource && !Images.IsEmpty() && (Image.SizeX != Images[0].SizeX || Image.SizeY != Images[0].SizeY))
+			{
+				OutError = FString::Printf(TEXT("Tatami %s dimensions do not match base color."), Map.Output);
+				return {};
+			}
+			if (Map.IsHeight() && Image.Format != ERawImageFormat::G16)
+			{
+				OutError = TEXT("Tatami height must be a 16-bit grayscale image. Check the Save Image Advanced node.");
+				return {};
+			}
+			Files.Add(Found);
+			Images.Add(MoveTemp(Image));
+		}
+
+		const FString Base = UComfyEditorLibrary::MakeAssetName(TEXT(""), MaterialName.IsEmpty() ? Job->Title : MaterialName);
+		TArray<UObject*> Created;
+		bool bPublished = false;
+		ON_SCOPE_EXIT
+		{
+			if (!bPublished)
+			{
+				for (UObject* Asset : Created)
+				{
+					Asset->ClearFlags(RF_Public | RF_Standalone);
+					Asset->SetFlags(RF_Transient);
+					Asset->GetOutermost()->SetDirtyFlag(false);
+				}
+			}
+		};
+		auto NewAsset = [&](UClass* Class, const FString& AssetName) -> UObject*
+		{
+			FString PackageName, Unique;
+			FAssetToolsModule::GetModule().Get().CreateUniqueAssetName(Folder / AssetName, TEXT(""), PackageName, Unique);
+			// A not-yet-indexed package may still belong to the user.
+			if (FindPackage(nullptr, *PackageName) || FPackageName::DoesPackageExist(PackageName))
+			{
+				OutError = FString::Printf(TEXT("An asset already occupies %s. Choose a different name."), *PackageName);
+				return nullptr;
+			}
+			UObject* Asset = NewObject<UObject>(CreatePackage(*PackageName), Class, FName(*Unique), RF_Public | RF_Standalone | RF_Transactional);
+			if (Asset->IsA<UMaterialInterface>()) Created.Insert(Asset, 0);
+			else Created.Add(Asset);
+			return Asset;
+		};
+
+		TArray<UTexture2D*> Textures;
+		for (int32 Index = 0; Index < Images.Num(); ++Index)
+		{
+			const FTatamiMap& Map = TatamiMaps[Index];
+			auto* Texture = Cast<UTexture2D>(NewAsset(UTexture2D::StaticClass(), TEXT("T_") + Base + TEXT("_") + Map.Parameter));
+			if (!Texture) return {};
+			Texture->PreEditChange(nullptr);
+			Texture->Source.Init(Images[Index]);
+			Texture->SRGB = Map.Sampler == SAMPLERTYPE_Color;
+			Texture->CompressionSettings = Map.Compression;
+			if (Map.Compression == TC_Normalmap)
+			{
+				Texture->LODGroup = TEXTUREGROUP_WorldNormalMap;
+				// Stock Tatami normals use +Y up. Convert at texture build time and keep
+				// the source PNG intact. Map names alone do not specify a convention.
+				Texture->bFlipGreenChannel = HasTatamiSource(*Job);
+			}
+			if (Texture->AssetImportData) Texture->AssetImportData->Update(Files[Index]->LocalPath);
+			Texture->PostEditChange();
+			AttachProvenance(Texture, Job, Map.Output);
+			Textures.Add(Texture);
+		}
+
+		UMaterialInstanceConstant* Instance = nullptr;
+		if (Options)
+		{
+			// A per-set parent keeps all default texture references valid without rewriting
+			// M_Comfy_PBR, sharing maps between unrelated jobs, or depending on engine samples.
+			auto* Material = Cast<UMaterial>(NewAsset(UMaterial::StaticClass(), TEXT("M_") + Base));
+			if (!Material) return {};
+			if (!BuildTatamiGraph(Material, Textures, OutError))
+			{
+				if (OutError.IsEmpty()) OutError = TEXT("Could not connect the Tatami material graph.");
+				return {};
+			}
+			AttachProvenance(Material, Job, TEXT("material"));
+			Instance = Cast<UMaterialInstanceConstant>(NewAsset(UMaterialInstanceConstant::StaticClass(), TEXT("MI_") + Base));
+			if (!Instance) return {};
+			Instance->SetParentEditorOnly(Material);
+			Instance->SetScalarParameterValueEditorOnly(FMaterialParameterInfo(FName(TEXT("Tiling"))), FMath::Max(0.01f, Options->Tiling));
+			UMaterialEditingLibrary::UpdateMaterialInstance(Instance);
+			AttachProvenance(Instance, Job, TEXT("material_instance"));
+		}
+		for (UObject* Asset : Created)
+		{
+			FAssetRegistryModule::AssetCreated(Asset);
+			Asset->MarkPackageDirty();
+		}
+		bPublished = true;
+		if (bSave && !SavePackagesOf(Created))
+		{
+			OutError = TEXT("Tatami assets were created but could not all be saved. Check the Output Log and save the remaining assets.");
+			return {};
+		}
+		if (Instance && Options->bAssignToSelection) UComfyEditorLibrary::AssignMaterialToSelectedActors(Instance);
+		return Created;
+	}
+}
+
+bool UComfyEditorLibrary::IsTatamiJob(const UComfyJob* Job)
+{
+	using namespace ComfyEditorPrivate;
+	if (!Job) return false;
+	if (HasTatamiSource(*Job)) return true;
+	// For runs without template metadata require exactly the map set. Generic workflows
+	// with additional outputs must still use the normal importer for those files.
+	if (Job->Outputs.Num() < 5 || Job->Outputs.Num() > 6) return false;
+	for (const FComfyOutputFile& File : Job->Outputs)
+	{
+		if (!Algo::AnyOf(TatamiMaps, [&](const FTatamiMap& Map) { return MatchesMap(File, Map); })) return false;
+	}
+	for (const FTatamiMap& Map : TatamiMaps)
+	{
+		if (Map.bSource) continue;
+		if (!Job->Outputs.ContainsByPredicate([&](const FComfyOutputFile& File) { return MatchesMap(File, Map); })) return false;
+	}
+	return true;
+}
+
+TArray<UObject*> UComfyEditorLibrary::ImportTatamiMaterial(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
+	const FComfyMaterialOptions& Options, FString& OutError, bool bSave)
+{
+	return ComfyEditorPrivate::ImportTatami(Job, DestinationPath, MaterialName, &Options, OutError, bSave);
+}
+
 TArray<UObject*> UComfyEditorLibrary::ImportJobOutputs(UComfyJob* Job, const FString& DestinationPath, bool bSave)
 {
 	using namespace ComfyEditorPrivate;
@@ -363,6 +656,14 @@ TArray<UObject*> UComfyEditorLibrary::ImportJobOutputs(UComfyJob* Job, const FSt
 	TArray<UObject*> Imported;
 	if (!Job || !Job->Succeeded())
 	{
+		return Imported;
+	}
+
+	if (IsTatamiJob(Job))
+	{
+		FString Error;
+		Imported = ImportTatami(Job, DestinationPath, FString(), nullptr, Error, bSave);
+		if (!Error.IsEmpty()) UE_LOG(LogComfy, Warning, TEXT("%s"), *Error);
 		return Imported;
 	}
 
@@ -481,6 +782,14 @@ UMaterialInstanceConstant* UComfyEditorLibrary::CreateMaterialFromJob(UComfyJob*
 		return nullptr;
 	}
 
+	if (IsTatamiJob(Job))
+	{
+		FString Error;
+		const TArray<UObject*> Assets = ImportTatamiMaterial(Job, DestinationPath, MaterialName, Options, Error);
+		if (!Error.IsEmpty()) UE_LOG(LogComfy, Warning, TEXT("%s"), *Error);
+		return Assets.IsEmpty() ? nullptr : Cast<UMaterialInstanceConstant>(Assets[0]);
+	}
+
 	const FComfyOutputFile* Color = nullptr;
 	const FComfyOutputFile* NormalOutput = nullptr;
 	for (const FComfyOutputFile& File : Job->Outputs)
@@ -593,66 +902,6 @@ UComfyProvenanceUserData* UComfyEditorLibrary::GetProvenance(UObject* Asset)
 	return Owner ? Cast<UComfyProvenanceUserData>(Owner->GetAssetUserDataOfClass(UComfyProvenanceUserData::StaticClass())) : nullptr;
 }
 
-namespace ComfyEditorPrivate
-{
-	/** The [node id, input name] pairs App mode exposed, from a canvas save's extra.linearData. Empty when absent or unreadable. */
-	static TArray<TPair<FString, FString>> ReadLinearInputs(const FString& WorkflowJson)
-	{
-		TArray<TPair<FString, FString>> Pairs;
-		TSharedPtr<FJsonObject> Root;
-		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(WorkflowJson);
-		const TSharedPtr<FJsonObject>* Extra = nullptr;
-		const TSharedPtr<FJsonObject>* Linear = nullptr;
-		const TArray<TSharedPtr<FJsonValue>>* Inputs = nullptr;
-		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid()
-			|| !Root->TryGetObjectField(TEXT("extra"), Extra) || !(*Extra)->TryGetObjectField(TEXT("linearData"), Linear)
-			|| !(*Linear)->TryGetArrayField(TEXT("inputs"), Inputs))
-		{
-			return Pairs;
-		}
-		// Accept [node, input] pairs or {nodeId, widgetName}-style objects, since the format is young.
-		for (const TSharedPtr<FJsonValue>& Item : *Inputs)
-		{
-			const TArray<TSharedPtr<FJsonValue>>* Pair = nullptr;
-			const TSharedPtr<FJsonObject>* Object = nullptr;
-			FString Node, Input;
-			if (Item->TryGetArray(Pair) && Pair->Num() >= 2)
-			{
-				Node = (*Pair)[0]->Type == EJson::Number ? FString::FromInt(int32((*Pair)[0]->AsNumber())) : (*Pair)[0]->AsString();
-				Input = (*Pair)[1]->AsString();
-			}
-			else if (Item->TryGetObject(Object))
-			{
-				for (const TCHAR* Key : { TEXT("nodeId"), TEXT("node_id"), TEXT("node") })
-				{
-					double Number = 0;
-					if ((*Object)->TryGetStringField(Key, Node))
-					{
-						break;
-					}
-					if ((*Object)->TryGetNumberField(Key, Number))
-					{
-						Node = FString::FromInt(int32(Number));
-						break;
-					}
-				}
-				for (const TCHAR* Key : { TEXT("widgetName"), TEXT("name"), TEXT("input") })
-				{
-					if ((*Object)->TryGetStringField(Key, Input))
-					{
-						break;
-					}
-				}
-			}
-			if (!Node.IsEmpty() && !Input.IsEmpty())
-			{
-				Pairs.Emplace(Node, Input);
-			}
-		}
-		return Pairs;
-	}
-}
-
 UComfyWorkflow* UComfyEditorLibrary::SaveGraphAsWorkflow(const FString& WorkflowJson, const FString& ApiJson, const FString& Name, FString& OutError)
 {
 	const FString Folder = TEXT("/Game/Comfy/Workflows");
@@ -666,41 +915,13 @@ UComfyWorkflow* UComfyEditorLibrary::SaveGraphAsWorkflow(const FString& Workflow
 		UPackage* Package = CreatePackage(*PackageName);
 		Workflow = NewObject<UComfyWorkflow>(Package, FName(*AssetName), RF_Public | RF_Standalone | RF_Transactional);
 	}
-	if (!Workflow->SetGraphFromJson(ApiJson, !bExisting, OutError))
+	if (!Workflow->LoadCanvas(WorkflowJson, ApiJson, !bExisting, OutError))
 	{
 		return nullptr;
 	}
-	if (bExisting && Workflow->Inputs.Num() == 0)
-	{
-		Workflow->DetectInterface();
-	}
-	Workflow->UiGraphJson = WorkflowJson;
 	if (Workflow->DisplayName.IsEmpty())
 	{
 		Workflow->DisplayName = FText::FromString(FPaths::GetBaseFilename(Name.IsEmpty() ? FString(TEXT("Graph")) : Name));
-	}
-
-	// The Comfy for Unreal extension's manifest wins. Otherwise App mode's chosen inputs replace the detected ones,
-	// and anything it names that detection missed is added as text.
-	const bool bHasManifest = Workflow->ApplyManifestFromCanvas(WorkflowJson);
-	const TArray<TPair<FString, FString>> Linear = bHasManifest ? TArray<TPair<FString, FString>>() : ComfyEditorPrivate::ReadLinearInputs(WorkflowJson);
-	if (Linear.Num() > 0)
-	{
-		TArray<FComfyWorkflowInput> Chosen;
-		for (const TPair<FString, FString>& Pair : Linear)
-		{
-			const FComfyWorkflowInput* Detected = Workflow->Inputs.FindByPredicate([&Pair](const FComfyWorkflowInput& Input) { return Input.NodeId == Pair.Key && Input.InputName == Pair.Value; });
-			FComfyWorkflowInput Input = Detected ? *Detected : FComfyWorkflowInput();
-			if (!Detected)
-			{
-				Input.NodeId = Pair.Key;
-				Input.InputName = Pair.Value;
-				Input.Name = FString::Printf(TEXT("%s_%s"), *Pair.Value, *Pair.Key);
-				Input.Label = Pair.Value;
-			}
-			Chosen.Add(Input);
-		}
-		Workflow->Inputs = Chosen;
 	}
 
 	if (!bExisting)

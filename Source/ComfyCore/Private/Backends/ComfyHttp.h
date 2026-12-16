@@ -47,8 +47,12 @@ namespace ComfyHttp
 	/** Run a function after a delay, on the game thread. */
 	void Delay(float Seconds, TFunction<void()> Function);
 
-	/** Resolve a link from an API response: absolute URLs pass through; host-relative links (leading /) join the origin of BaseUrl. */
+	/** Resolve against the backend origin (absolute paths include the mount prefix). Empty on malformed links. */
 	FString ResolveLink(const FString& BaseUrl, const FString& Link);
+	/** Reject embedded credentials, queries, fragments and malformed HTTP(S) origins. */
+	bool IsValidBaseUrl(const FString& Url);
+	bool IsSameOrigin(const FString& BaseUrl, const FString& Url);
+	bool IsLoopback(const FString& Url);
 	FString Origin(const FString& Url);
 	FString UrlEncode(const FString& Value);
 	FString NewIdempotencyKey();

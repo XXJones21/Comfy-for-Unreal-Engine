@@ -108,22 +108,24 @@ namespace ComfyLocalDetect
 		auto Add = [&Urls](FString Url)
 		{
 			Url.RemoveFromEnd(TEXT("/"));
-			if (!Url.IsEmpty())
+			if (ComfyHttp::IsValidBaseUrl(Url))
 			{
 				Urls.AddUnique(Url);
 			}
 		};
-		Add(Preferred);
+		if (Preferred == Configured || ComfyHttp::IsLoopback(Preferred)) Add(Preferred);
 		Add(Configured);
 		for (const int32 Port : Desktop.Ports)
 		{
 			Add(FString::Printf(TEXT("http://127.0.0.1:%d"), Port));
 		}
-		Add(TEXT("http://127.0.0.1:8000"));
 		Add(TEXT("http://127.0.0.1:8188"));
+		// Desktop can automatically move to the next port when its default is taken.
+		if (Desktop.Install == EComfyDesktopInstall::HasLocal) Add(TEXT("http://127.0.0.1:8189"));
+		Add(TEXT("http://127.0.0.1:8000"));
 		for (const FString& Remote : Desktop.RemoteUrls)
 		{
-			Add(Remote);
+			if (ComfyHttp::IsLoopback(Remote)) Add(Remote);
 		}
 		return Urls;
 	}

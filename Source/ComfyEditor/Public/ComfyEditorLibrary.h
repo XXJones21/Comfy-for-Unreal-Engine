@@ -80,9 +80,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Editor")
 	static TArray<UObject*> ImportFile(const FString& FilePath, const FString& DestinationPath, const FString& AssetName, EComfyImportRule Rule, bool bSave = true);
 
+	/** Recognizes the native Tatami templates and completed map sets in job history. */
+	static bool IsTatamiJob(const UComfyJob* Job);
+
+	/**
+	 * Import an aligned Tatami map set. Returns the material instance first, then its parent,
+	 * five maps and optional source texture. Only Tiling and bAssignToSelection apply.
+	 * Returns an empty array with OutError on failure. Pass bSave=false to leave assets unsaved.
+	 */
+	static TArray<UObject*> ImportTatamiMaterial(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
+		const FComfyMaterialOptions& Options, FString& OutError, bool bSave = true);
+
 	/**
 	 * Build a material instance from a texture job: optionally make the image tileable and
 	 * derive a normal map, import both, and create an instance of the plugin's PBR material.
+	 * Tatami jobs use their five original maps and a dedicated material with adjustable relief.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Editor")
 	static UMaterialInstanceConstant* CreateMaterialFromJob(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName, const FComfyMaterialOptions& Options);

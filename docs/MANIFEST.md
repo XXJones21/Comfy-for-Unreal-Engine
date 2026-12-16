@@ -1,61 +1,55 @@
-# The `comfy_unreal` manifest (version 1)
+# Portable workflow interface
 
-The contract between the **Comfy for Unreal** ComfyUI extension and the Unreal plugin. It says which inputs of a ComfyUI workflow Unreal may set, and what each output becomes in the project. The graph itself is untouched, so a tagged workflow runs unchanged on any ComfyUI, Comfy Desktop, Comfy Cloud or an API deployment.
+New bundles pair `prompt` (the ComfyUI API graph) with `comfy_interface` version 1. The Unreal importer also accepts the older `comfy_unreal` and server-library `manifest` wrappers. `GetInterfaceManifestJson()` exports just the portable interface. For a complete bundle, pair that object with the workflow’s `ApiGraphJson` parsed as JSON.
 
-## Where it lives
+When a ComfyUI canvas and API graph arrive together, the importer reads the canvas’s `extra` object. An explicit portable interface takes priority, followed by legacy migration, App Mode `linearData`, and graph detection. Missing input or output lists are detected independently. An explicit empty list stays empty. A malformed portable interface fails import and preserves the previous workflow.
 
-- **In a canvas save** (what ComfyUI's Save writes): `workflow.extra.comfy_unreal`. The extension writes it there. Per-node tags also sit in `node.properties.comfy_unreal`, but the manifest is the source of truth.
-- **In a plugin bundle file** (`Resources/Workflows/*.json`): `{"comfy_unreal": <manifest>, "prompt": <API graph>}`. The plugin's built-in workflows use this.
-- **In the extension's server library**: `user/default/comfy-unreal/workflows/<id>.json` holding `{"manifest", "workflow", "prompt", "thumbnail"}`. `thumbnail` is a data URL or empty.
-
-## Fields
+## Example bundle
 
 ```json
 {
-  "version": 1,
-  "display_name": "Seamless Texture (Cloud)",
-  "category": "Texture",
-  "description": "What it makes, what it needs.",
-  "group": "Environment",
-  "inputs": [
-    { "name": "prompt", "label": "Surface", "node_id": "10", "input": "string_b",
-      "type": "Text", "source": "Prompt", "tooltip": "..." },
-    { "name": "ckpt_name", "label": "Checkpoint", "node_id": "4", "input": "ckpt_name",
-      "type": "Model", "prefer": ["flux1-schnell-fp8"], "family": "flux-checkpoint" },
-    { "name": "image", "label": "Reference", "node_id": "56", "input": "image",
-      "type": "File", "source": "SelectedTextures" }
-  ],
-  "outputs": [
-    { "name": "albedo", "node_id": "9", "kind": "Texture", "slot": "BaseColor" },
-    { "name": "normal", "node_id": "12", "kind": "Texture", "slot": "Normal" }
-  ],
-  "presets": [ { "name": "Brick", "values": { "prompt": "weathered red brick" } } ]
+  "comfy_interface": {
+    "version": 1,
+    "display_name": "Image pass-through",
+    "category": "Texture",
+    "hints": {"unreal": {"group": "Utilities"}},
+    "inputs": [
+      {"name": "source", "node_id": "1", "input": "image", "type": "File",
+       "hints": {"unreal": {"source": "SelectedTextures"}}}
+    ],
+    "outputs": [
+      {"name": "albedo", "node_id": "2", "kind": "Image", "role": "base_color",
+       "hints": {"unreal": {"slot": "BaseColor"}}}
+    ]
+  },
+  "prompt": {
+    "1": {"class_type": "LoadImage", "inputs": {"image": ""}},
+    "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0], "filename_prefix": "Comfy"}}
+  }
 }
 ```
 
-- **`version`**: 1. A reader ignores fields it doesn't know.
-- **`category`**: the workflow type, one of `Material`, `Texture`, `Sound`, `Music`, `Mesh`, `Upscale`, `Other`. Older plugin files use `Textures`, `Audio`, `Meshes`; readers treat those as `Texture`, `Sound`, `Mesh`.
-- **`group`**: free text for grouping in a library. Optional.
-- **`inputs[]`**: `node_id` and `input` address a widget in the API graph. `name` is the stable key Blueprints, Python and agents use. `type` is one of `String`, `Text`, `Int`, `Float`, `Bool`, `Seed`, `File`, `Enum`, `Model`. Optional: `label`, `tooltip`, `default` (as text), `options` (for `Enum`), `prefer` and `family` (for `Model`), `source`.
-- **`inputs[].download`** (Model inputs, optional): `{"file", "folder", "size", "url"}`, the file to get when the backend has none of `prefer`. `folder` is the folder under `ComfyUI/models`. When a Model input has a `prefer` list and the backend has none of those files, the plugin doesn't fall back to another file: the form says which file is missing and offers this download, and a run stops with the same message.
-- **`inputs[].source`**: where Unreal fills it from. `Constant` (the form value, the default), `Prompt` (the main text box), `SelectedTextures` (Content Browser selection), `SelectedMeshes`, `ViewportCapture`.
-- **`outputs[]`**: `node_id` is a save or preview node. `kind` is one of `Texture`, `Image`, `Sound`, `Music`, `Mesh`, `Video`, `File`. `slot` applies to `Texture`: `BaseColor`, `Normal`, `Roughness`, `Metallic`, `AO`, `Height`, `ORM`, `Emissive`, `Opacity`.
-- **`presets[]`**: named sets of input values, as text. Optional. Comfy Studio shows them as buttons above the form.
+## Values and presets
 
-## How Unreal imports outputs
+Each input needs a unique name, an existing node and widget, and a type. Supported types are `String`, `Text`, `Int`, `Float`, `Bool`, `Seed`, `File`, `Enum` and `Model`. The portable JSON uses typed values. Unreal text maps remain available for Blueprint and editor compatibility. Enum options, numeric bounds, and target conflicts are checked before submission. `step` is a UI hint.
 
-| kind / slot | Unreal asset | sRGB | Compression |
-| --- | --- | --- | --- |
-| Texture BaseColor, Emissive; Image | Texture2D | on | Default |
-| Texture Normal | Texture2D | off | Normal map |
-| Texture Roughness, Metallic, AO, Height, ORM, Opacity | Texture2D | off | Masks |
-| Sound, Music | SoundWave | | |
-| Mesh | StaticMesh | | |
+Named overrides win over the manifest default, then the saved graph. A new run draws a new seed when unset or negative. A linked widget keeps its connection. Imported file defaults never authorize reading a local file. Pick a file or wire an asset to upload it. The graph can already contain a remote reference. File overrides in imported presets are rejected.
 
-The plugin's older `kind` values (`Image`, `Audio`) and `import` rule (`Texture`, `NormalMap`, `Masks`, `Sound`, `StaticMesh`, `None`) are still read.
+For example, a preset can contain `{"name":"Draft","values":{"steps":8,"enabled":true}}` when those names and types are exposed. Use `GetPresetValues` to retrieve a checked text map. Use `BindInputsJson` to validate typed input values.
 
-## Precedence when importing a graph
+Model fields can list preferred files in `prefer`, a model `family` and a `download` object with file, folder, size and URL. Matching tries filenames and then substrings. A required model with no match stops the run.
 
-1. `extra.comfy_unreal` (this manifest).
-2. ComfyUI App mode's `extra.linearData`, when present: its chosen inputs become exposed inputs.
-3. The plugin's detection: prompts, seeds, sizes, steps, model names, load and save nodes.
+## Outputs
+
+Use `Image`, `Audio`, `Video`, `Mesh`, `Text` or `File`. A role describes the output across hosts. Put Unreal choices under `hints.unreal`. Older Texture, Music and Sound kinds migrate to Image or Audio. Other host hints are preserved.
+
+| Output or slot | Unreal result |
+| --- | --- |
+| Image, BaseColor or Emissive | sRGB Texture2D |
+| Normal | Linear normal map |
+| Roughness, Metallic, AO, Height, ORM or Opacity | Linear masks |
+| Audio | SoundWave |
+| Mesh | StaticMesh |
+| Text, video or other files | Job folder on disk |
+
+A slot can be overridden through `hints.unreal.slot`. An explicit `hints.unreal.import` selects Texture, NormalMap, Masks, UserInterface, Sound, StaticMesh, Auto or None. All members of a batch stay in the job’s outputs. `GetOutput` returns the first match by name, then falls back to node ID.

@@ -105,8 +105,27 @@ private:
 
 namespace ComfyBackendShared
 {
+	/** Read a native or API v2 object_info response. An empty catalog differs from an unreadable one. */
+	void ReadCatalog(const TSharedPtr<FJsonObject>& Info, FComfyBackendStatus& Status);
+	/** Only string IDs that can identify one resource may become remote job or asset references. */
+	bool ReadId(const TSharedPtr<FJsonObject>& Object, const TCHAR* Key, FString& Id);
+	/** A single local filename, never a remote path or a reserved job record. */
+	FString SafeFileName(const FString& Name);
+	/** Apply the submitted workflow's output names, roles and import settings, and assign unique paths. */
+	void BindOutputs(UComfyJob* Job, TArray<FComfyOutputFile>& Files);
+	/** Write a text result to the same job folder used for downloaded files. */
+	void SaveText(const FComfyOutputFile& File, IComfyBackend::FResultCallback Callback);
+
 	/** Files from a ComfyUI node-outputs object ({node id: {images: [{filename, subfolder, type}], ...}}), named by the job's manifest. */
 	TArray<FComfyOutputFile> CollectOutputs(UComfyJob* Job, const TSharedPtr<FJsonObject>& NodeOutputs);
+}
+
+namespace ComfyApiV2
+{
+	ComfyHttp::FHeaders WriteHeaders(const FComfyBackendProfile& Profile, ComfyHttp::FHeaders Headers);
+	float RetryDelay(const ComfyHttp::FResponse& Response, double RemainingSeconds);
+	bool ParseOutputs(UComfyJob* Job, const TSharedPtr<FJsonObject>& Snapshot);
+	EComfyPollResult ParseStatus(const FString& Status);
 }
 
 /** Comfy API v2: Comfy Cloud, Comfy API deployments, and comfy-api-proxy. */
@@ -124,6 +143,8 @@ public:
 
 private:
 	ComfyHttp::FHeaders AuthHeaders() const;
+	void SubmitAttempt(UComfyJob* Job, const TSharedRef<FJsonObject>& Body, const ComfyHttp::FHeaders& Headers,
+		double Deadline, FResultCallback Callback);
 	TMap<FString, FString> SelfUrls;
 	TMap<FString, FString> CancelUrls;
 };

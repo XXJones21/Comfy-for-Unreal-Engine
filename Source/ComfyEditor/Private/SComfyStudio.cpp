@@ -3,7 +3,9 @@
 #include "SComfyStudio.h"
 #include "ComfyEditorStyle.h"
 #include "ComfyJob.h"
+#include "ComfyStudioAccount.h"
 #include "ComfySubsystem.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "ISettingsModule.h"
 #include "SComfyGraph.h"
 #include "SComfyRunView.h"
@@ -14,6 +16,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -32,23 +35,54 @@ void SComfyStudio::SetActiveView(const FString& View)
 void SComfyStudio::ShowView(const FString& View)
 {
 	const bool bGraph = View.Equals(TEXT("Graph"), ESearchCase::IgnoreCase);
-	ViewSwitcher->SetActiveWidgetIndex(bGraph ? 1 : 0);
+	bAccountView = false;
+	const bool bCloud = bGraph && IsCloudActive();
+	ViewSwitcher->SetActiveWidgetIndex(bGraph ? (bCloud ? 2 : 1) : 0);
 	if (bGraph)
 	{
-		// The browser starts on first use, so opening Comfy Studio stays cheap.
-		Graph->Activate();
+		(bCloud ? CloudGraph : Graph)->Activate();
 	}
+}
+
+void SComfyStudio::OpenCloudAccount()
+{
+	bAccountView = true;
+	ViewSwitcher->SetActiveWidgetIndex(2);
+	CloudGraph->Activate();
+}
+
+EVisibility SComfyStudio::GetToolbarVisibility() const
+{
+	return ViewSwitcher && ViewSwitcher->GetActiveWidgetIndex() == 0 && RunView && RunView->IsHome()
+		? EVisibility::Collapsed : EVisibility::Visible;
 }
 
 void SComfyStudio::OpenInGraph(const UComfyWorkflow* Workflow)
 {
 	ShowView(TEXT("Graph"));
-	Graph->OpenWorkflow(Workflow);
+	(IsCloudActive() ? CloudGraph : Graph)->OpenWorkflow(Workflow);
+}
+
+void SComfyStudio::OpenTemplate(const FString& TemplateId)
+{
+	const UComfySubsystem* Comfy = UComfySubsystem::Get();
+	FComfyBackendProfile Profile;
+	if (!Comfy || !Comfy->GetBackendProfile(NAME_None, Profile) ||
+		(Profile.Kind != EComfyBackendKind::Local && Profile.Kind != EComfyBackendKind::Cloud))
+	{
+		FSlateNotificationManager::Get().AddNotification(FNotificationInfo(
+			LOCTEXT("TemplateBackend", "Choose a local ComfyUI or Comfy Cloud backend to open this template in Graph.")));
+		return;
+	}
+	ShowView(TEXT("Graph"));
+	(Profile.Kind == EComfyBackendKind::Cloud ? CloudGraph : Graph)->OpenTemplate(TemplateId);
 }
 
 void SComfyStudio::Construct(const FArguments& InArgs)
 {
 	const ISlateStyle& Style = FComfyEditorStyle::Get();
+	const TSharedRef<FComfyStudioAccount> Account = MakeShared<FComfyStudioAccount>();
+	Account->OpenCloud.BindSP(this, &SComfyStudio::OpenCloudAccount);
 	ChildSlot
 	[
 		SNew(SBorder)
@@ -58,7 +92,22 @@ void SComfyStudio::Construct(const FArguments& InArgs)
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()
 			[
-				BuildStatusLine()
+				SNew(SBox).Visibility_Lambda([this]() { return bAccountView ? EVisibility::Collapsed : EVisibility::Visible; })
+				[BuildStatusLine()]
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(SHorizontalBox).Visibility_Lambda([this]() { return bAccountView ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SHorizontalBox::Slot().AutoWidth().Padding(10,6)
+				[
+					SNew(SButton).ButtonStyle(&Style, "Comfy.Button")
+					.Text(LOCTEXT("BackStudio", "Back to Studio"))
+					.OnClicked_Lambda([this]() { ShowView(TEXT("Run")); return FReply::Handled(); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).TextStyle(&Style, "Comfy.Text").Text(LOCTEXT("AccountPage", "Comfy Cloud account"))
+				]
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[
@@ -70,7 +119,9 @@ void SComfyStudio::Construct(const FArguments& InArgs)
 				+ SWidgetSwitcher::Slot()
 				[
 					SAssignNew(RunView, SComfyRunView)
+					.Account(Account)
 					.OnOpenInGraph_Lambda([this](const UComfyWorkflow* Workflow) { OpenInGraph(Workflow); })
+					.OnOpenTemplate(this, &SComfyStudio::OpenTemplate)
 					.OnShowGraph_Lambda([this]() { ShowView(TEXT("Graph")); })
 					.OnCheckBackend_Lambda([this]() { CheckActiveBackend(); })
 				]
@@ -80,9 +131,18 @@ void SComfyStudio::Construct(const FArguments& InArgs)
 					.SelectedWorkflow_Lambda([this]() { return RunView->GetSelectedWorkflow(); })
 					.OnWorkflowSaved_Lambda([this]() { RunView->RefreshWorkflows(); })
 				]
+				+ SWidgetSwitcher::Slot().Padding(8)
+				[
+					SAssignNew(CloudGraph, SComfyGraph)
+					.ShowGraphTools_Lambda([this]() { return !bAccountView; })
+					.Account(Account)
+					.SelectedWorkflow_Lambda([this]() { return RunView->GetSelectedWorkflow(); })
+					.OnWorkflowSaved_Lambda([this]() { RunView->RefreshWorkflows(); })
+				]
 			]
 		]
 	];
+	Account->Action.BindSP(CloudGraph.ToSharedRef(), &SComfyGraph::AccountAction);
 
 	if (UComfySubsystem* Comfy = UComfySubsystem::Get())
 	{
@@ -104,7 +164,8 @@ void SComfyStudio::Construct(const FArguments& InArgs)
 
 	RefreshBackends();
 	CheckActiveBackend();
-	LoadCloudPageIfActive();
+	if (FComfyStudioAccount::RestoreSession()) CloudGraph->Activate();
+	else LoadCloudPageIfActive();
 	Instance = SharedThis(this);
 }
 
@@ -129,14 +190,14 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 12, 0)
 			[
 				SNew(SSegmentedControl<int32>)
-				.Value_Lambda([this]() { return ViewSwitcher.IsValid() ? ViewSwitcher->GetActiveWidgetIndex() : 0; })
+				.Value_Lambda([this]() { return ViewSwitcher && ViewSwitcher->GetActiveWidgetIndex() != 0 ? 1 : 0; })
 				.OnValueChanged_Lambda([this](int32 Index) { ShowView(Index == 1 ? TEXT("Graph") : TEXT("Run")); })
 				+ SSegmentedControl<int32>::Slot(0).Text(LOCTEXT("RunView", "Run")).ToolTip(LOCTEXT("RunViewTooltip", "Run a workflow and bring the results into the project."))
 				+ SSegmentedControl<int32>::Slot(1).Text(LOCTEXT("GraphView", "Graph")).ToolTip(LOCTEXT("GraphViewTooltip", "Edit graphs in ComfyUI on the active backend, and send them to Unreal."))
 			]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 			[
-				SNew(SBox).MinDesiredWidth(150.f)
+				SNew(SBox).Visibility(this, &SComfyStudio::GetToolbarVisibility).MinDesiredWidth(150.f)
 				[
 					SAssignNew(BackendCombo, SComboBox<TSharedPtr<FName>>)
 					.OptionsSource(&BackendOptions)
@@ -198,6 +259,7 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 			[
 				SNew(SButton)
 				.ButtonStyle(&Style, "Comfy.Button.Ghost")
+				.Visibility(this, &SComfyStudio::GetToolbarVisibility)
 				.ToolTipText(LOCTEXT("SettingsTooltip", "Backends live in Project Settings > Plugins > Comfy. Your API key lives in Editor Preferences > Plugins > Comfy."))
 				.OnClicked_Lambda([]()
 				{
@@ -244,22 +306,27 @@ void SComfyStudio::HandleActiveBackendChanged()
 	{
 		Comfy->RefreshServerWorkflows();
 	}
-	if (ViewSwitcher->GetActiveWidgetIndex() == 1)
+	if (!bAccountView && ViewSwitcher->GetActiveWidgetIndex() != 0)
 	{
-		Graph->Activate();
+		ShowView(TEXT("Graph"));
 	}
 	LoadCloudPageIfActive();
+}
+
+bool SComfyStudio::IsCloudActive() const
+{
+	FComfyBackendProfile Profile;
+	const UComfySubsystem* Comfy = UComfySubsystem::Get();
+	return Comfy && Comfy->GetBackendProfile(NAME_None, Profile) && Profile.Kind == EComfyBackendKind::Cloud;
 }
 
 void SComfyStudio::LoadCloudPageIfActive()
 {
 	// Comfy Cloud's sign-in lives in the Graph view's page, so it loads in the background
 	// to report the account and run jobs even while the Run view is showing.
-	FComfyBackendProfile Profile;
-	const UComfySubsystem* Comfy = UComfySubsystem::Get();
-	if (Comfy && Comfy->GetBackendProfile(NAME_None, Profile) && Profile.Kind == EComfyBackendKind::Cloud)
+	if (IsCloudActive())
 	{
-		Graph->Activate();
+		CloudGraph->Activate();
 	}
 }
 

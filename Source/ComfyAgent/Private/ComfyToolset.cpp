@@ -50,14 +50,14 @@ namespace ComfyToolsetPrivate
 		return FString();
 	}
 
-	static UToolCallAsyncResultString* NewResult()
+	static UAsyncFunctionResultString* NewResult()
 	{
-		return NewObject<UToolCallAsyncResultString>();
+		return NewObject<UAsyncFunctionResultString>();
 	}
 
-	static UToolCallAsyncResultString* ErrorResult(const FString& Message)
+	static UAsyncFunctionResultString* ErrorResult(const FString& Message)
 	{
-		UToolCallAsyncResultString* Result = NewResult();
+		UAsyncFunctionResultString* Result = NewResult();
 		Result->SetError(Message);
 		return Result;
 	}
@@ -166,19 +166,6 @@ namespace ComfyToolsetPrivate
 		return Object;
 	}
 
-	/** Agents rarely pass a seed; give each run a fresh one unless they did. */
-	static TMap<FString, FString> WithRandomSeed(const UComfyWorkflow* Workflow, TMap<FString, FString> Inputs)
-	{
-		for (const FComfyWorkflowInput& Input : Workflow->Inputs)
-		{
-			if (Input.Type == EComfyInputType::Seed && !Inputs.Contains(Input.Name))
-			{
-				Inputs.Add(Input.Name, TEXT("random"));
-			}
-		}
-		return Inputs;
-	}
-
 	static TSharedRef<FJsonObject> MaterialJson(UMaterialInstanceConstant* Material, int32 Assigned)
 	{
 		TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
@@ -264,7 +251,7 @@ FString UComfyToolset::ListBackends()
 	return Write(Result);
 }
 
-UToolCallAsyncResultString* UComfyToolset::CheckBackend(const FString& Backend)
+UAsyncFunctionResultString* UComfyToolset::CheckBackend(const FString& Backend)
 {
 	UComfySubsystem* Subsystem = Comfy();
 	if (!Subsystem)
@@ -278,7 +265,7 @@ UToolCallAsyncResultString* UComfyToolset::CheckBackend(const FString& Backend)
 		return ErrorResult(FString::Printf(TEXT("No backend named \"%s\". ListBackends shows the configured ones."), *Backend));
 	}
 
-	TStrongObjectPtr<UToolCallAsyncResultString> Result(NewResult());
+	TStrongObjectPtr<UAsyncFunctionResultString> Result(NewResult());
 	TSharedRef<FDelegateHandle> Handle = MakeShared<FDelegateHandle>();
 	*Handle = Subsystem->OnBackendStatus.AddLambda([Result, Name, Handle](const FComfyBackendStatus& Status)
 	{
@@ -354,11 +341,11 @@ FString UComfyToolset::RunWorkflow(const FString& Workflow, const TMap<FString, 
 	{
 		return ToolError(CreditError);
 	}
-	UComfyJob* Job = Comfy()->RunWorkflow(Found, WithRandomSeed(Found, Inputs), BackendName(Backend));
+	UComfyJob* Job = Comfy()->RunWorkflowChecked(Found, Inputs, BackendName(Backend), bAllowCreditSpend || !GetDefault<UComfySettings>()->bAgentsMustConfirmCreditSpend);
 	return Job ? Job->ToJson() : ToolError(TEXT("The job couldn't start. See the Output Log."));
 }
 
-UToolCallAsyncResultString* UComfyToolset::WaitForJob(const FString& JobId, int32 TimeoutSeconds)
+UAsyncFunctionResultString* UComfyToolset::WaitForJob(const FString& JobId, int32 TimeoutSeconds)
 {
 	FString Message;
 	UComfyJob* Job = FindJob(JobId, Message);
@@ -366,13 +353,13 @@ UToolCallAsyncResultString* UComfyToolset::WaitForJob(const FString& JobId, int3
 	{
 		return ErrorResult(Message);
 	}
-	UToolCallAsyncResultString* Result = NewResult();
+	UAsyncFunctionResultString* Result = NewResult();
 	if (Job->IsFinished())
 	{
 		Result->SetValue(Job->ToJson());
 		return Result;
 	}
-	TStrongObjectPtr<UToolCallAsyncResultString> Held(Result);
+	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
 	OnJobDone(Job, float(FMath::Clamp(TimeoutSeconds, 1, 600)), [Held](UComfyJob* Done, bool)
 	{
 		Held->SetValue(Done ? Done->ToJson() : FString(TEXT("{\"error\":\"The job is gone.\"}")));
@@ -456,7 +443,7 @@ FString UComfyToolset::CreateMaterialFromJob(const FString& JobId, const FString
 	return Write(MaterialJson(Material, Assigned));
 }
 
-UToolCallAsyncResultString* UComfyToolset::GenerateMaterial(const FString& Prompt, const FString& Workflow, bool bAssignToSelection, bool bAllowCreditSpend)
+UAsyncFunctionResultString* UComfyToolset::GenerateMaterial(const FString& Prompt, const FString& Workflow, bool bAssignToSelection, bool bAllowCreditSpend)
 {
 	UComfyWorkflow* Found = nullptr;
 	if (Workflow.IsEmpty())
@@ -489,14 +476,14 @@ UToolCallAsyncResultString* UComfyToolset::GenerateMaterial(const FString& Promp
 		return ErrorResult(CreditError);
 	}
 
-	UComfyJob* Job = Comfy()->RunWorkflow(Found, WithRandomSeed(Found, { { TEXT("prompt"), Prompt } }), NAME_None);
+	UComfyJob* Job = Comfy()->RunWorkflowChecked(Found, { { TEXT("prompt"), Prompt } }, NAME_None, bAllowCreditSpend || !GetDefault<UComfySettings>()->bAgentsMustConfirmCreditSpend);
 	if (!Job)
 	{
 		return ErrorResult(TEXT("The job couldn't start. See the Output Log."));
 	}
 
-	UToolCallAsyncResultString* Result = NewResult();
-	TStrongObjectPtr<UToolCallAsyncResultString> Held(Result);
+	UAsyncFunctionResultString* Result = NewResult();
+	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
 	const float Timeout = GetDefault<UComfySettings>()->JobTimeoutMinutes * 60.f;
 	auto Finish = [Held, Prompt, bAssignToSelection](UComfyJob* Done, bool bTimedOut)
 	{
@@ -535,18 +522,18 @@ FString UComfyToolset::ImportWorkflow(const FString& FilePath, const FString& De
 	return Workflow ? Write(WorkflowJson(Workflow, true)) : ToolError(Message);
 }
 
-UToolCallAsyncResultString* UComfyToolset::ListRouterModels(const FString& Cursor)
+UAsyncFunctionResultString* UComfyToolset::ListRouterModels(const FString& Cursor)
 {
-	UToolCallAsyncResultString* Result = NewResult();
-	TStrongObjectPtr<UToolCallAsyncResultString> Held(Result);
+	UAsyncFunctionResultString* Result = NewResult();
+	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
 	Comfy()->ListRouterModelsNative(Cursor, [Held](bool bOk, const FString& Text) { bOk ? Held->SetValue(Text) : Held->SetError(Text); });
 	return Result;
 }
 
-UToolCallAsyncResultString* UComfyToolset::DescribeRouterModel(const FString& ModelId)
+UAsyncFunctionResultString* UComfyToolset::DescribeRouterModel(const FString& ModelId)
 {
-	UToolCallAsyncResultString* Result = NewResult();
-	TStrongObjectPtr<UToolCallAsyncResultString> Held(Result);
+	UAsyncFunctionResultString* Result = NewResult();
+	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
 	Comfy()->GetRouterModelSchemaNative(ModelId, [Held](bool bOk, const FString& Text) { bOk ? Held->SetValue(Text) : Held->SetError(Text); });
 	return Result;
 }

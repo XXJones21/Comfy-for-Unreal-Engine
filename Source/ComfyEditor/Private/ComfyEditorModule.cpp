@@ -10,6 +10,9 @@
 #include "EdGraphUtilities.h"
 #include "SComfyStudio.h"
 #include "Framework/Docking/TabManager.h"
+#include "HAL/PlatformMisc.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/Paths.h"
 #include "PropertyEditorModule.h"
 #include "Styling/AppStyle.h"
 #include "ToolMenus.h"
@@ -21,6 +24,41 @@
 
 const FName FComfyEditorModule::StudioTabName(TEXT("ComfyStudio"));
 
+namespace
+{
+	constexpr const TCHAR* CanvasRootsVariable = TEXT("MERLIN_PLUGINS_ROOTS");
+}
+
+void FComfyEditorModule::RegisterCanvasExtension()
+{
+	// UE 5.9's bridge starts its server at OnFEngineLoopInitComplete. Advertise the
+	// extension before then, without changing user settings or granting it trust.
+	if (IsRunningCommandlet() || !FModuleManager::Get().IsModuleLoaded(TEXT("UnrealCanvasBridge")))
+	{
+		return;
+	}
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("ComfyUnreal"));
+	if (!Plugin)
+	{
+		return;
+	}
+	const FString Root = FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir() / TEXT("Resources/UnrealCanvas"));
+	const TCHAR* Delimiter = FPlatformMisc::GetPathVarDelimiter();
+	if (Root.Contains(Delimiter) || !FPaths::FileExists(Root / TEXT("comfy-unreal/manifest.json")))
+	{
+		return;
+	}
+	PreviousCanvasRoots = FPlatformMisc::GetEnvironmentVariable(CanvasRootsVariable);
+	TArray<FString> Roots;
+	PreviousCanvasRoots.ParseIntoArray(Roots, Delimiter);
+	if (Roots.ContainsByPredicate([&Root](const FString& Path) { return FPaths::IsSamePath(Path, Root); }))
+	{
+		return;
+	}
+	RegisteredCanvasRoots = PreviousCanvasRoots.IsEmpty() ? Root : PreviousCanvasRoots + Delimiter + Root;
+	FPlatformMisc::SetEnvironmentVar(CanvasRootsVariable, *RegisteredCanvasRoots);
+}
+
 void FComfyEditorModule::SetStudioView(const FString& View)
 {
 	SComfyStudio::SetActiveView(View);
@@ -28,6 +66,7 @@ void FComfyEditorModule::SetStudioView(const FString& View)
 
 void FComfyEditorModule::StartupModule()
 {
+	RegisterCanvasExtension();
 	FComfyEditorStyle::Register();
 
 	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(StudioTabName, FOnSpawnTab::CreateRaw(this, &FComfyEditorModule::SpawnStudioTab))
@@ -58,6 +97,10 @@ void FComfyEditorModule::StartupModule()
 
 void FComfyEditorModule::ShutdownModule()
 {
+	if (!RegisteredCanvasRoots.IsEmpty() && FPlatformMisc::GetEnvironmentVariable(CanvasRootsVariable) == RegisteredCanvasRoots)
+	{
+		FPlatformMisc::SetEnvironmentVar(CanvasRootsVariable, *PreviousCanvasRoots);
+	}
 	UComfyInputsLibrary::EditorAssetExporter = nullptr;
 	if (FPropertyEditorModule* PropertyModule = FModuleManager::GetModulePtr<FPropertyEditorModule>("PropertyEditor"))
 	{

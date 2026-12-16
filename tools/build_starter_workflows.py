@@ -1,6 +1,6 @@
 """Writes the plugin's built-in starter workflows to Resources/Workflows and checks them.
 
-Each workflow is a plugin bundle, {"comfy_unreal": <manifest>, "prompt": <API graph>} (docs/MANIFEST.md).
+Each workflow is a plugin bundle, {"comfy_interface": <manifest>, "prompt": <API graph>} (docs/MANIFEST.md).
 The graphs use ComfyUI core nodes only, so they run unchanged on Comfy Cloud and on a local ComfyUI
 that has the models. Node settings follow the official Comfy-Org templates named in each docstring.
 
@@ -464,15 +464,38 @@ def check(file_name, manifest, prompt):
     return [f"{file_name}: {e}" for e in errors]
 
 
+def portable_manifest(manifest):
+    """Translate the authored Unreal choices into the SDK's portable workflow contract."""
+    manifest["hints"] = {"unreal": {"group": manifest.pop("group")}}
+    types = {item["name"]: item["type"] for item in manifest["inputs"]}
+    for item in manifest["inputs"]:
+        if "source" in item:
+            item["hints"] = {"unreal": {"source": item.pop("source")}}
+    for item in manifest["outputs"]:
+        item["kind"] = {"Texture": "Image", "Sound": "Audio", "Music": "Audio"}.get(item["kind"], item["kind"])
+        if "slot" in item:
+            item["hints"] = {"unreal": {"slot": item.pop("slot")}}
+            item["role"] = "base_color"
+    for preset in manifest.get("presets", []):
+        for key, value in preset["values"].items():
+            if types[key] in ("Int", "Seed", "Float"):
+                preset["values"][key] = float(value) if types[key] == "Float" else int(value)
+    return manifest
+
+
 def main():
     write = "--check" not in sys.argv
     errors = []
     for make in STARTERS:
         file_name, manifest, prompt = make()
         errors += check(file_name, manifest, prompt)
+        bundle = {"comfy_interface": portable_manifest(manifest), "prompt": prompt}
+        text = json.dumps(bundle, indent=1, ensure_ascii=False) + "\n"
+        path = OUT_DIR / file_name
         if write:
-            text = json.dumps({"comfy_unreal": manifest, "prompt": prompt}, indent=1, ensure_ascii=False) + "\n"
-            (OUT_DIR / file_name).write_text(text, encoding="utf-8", newline="\n")
+            path.write_text(text, encoding="utf-8", newline="\n")
+        elif not path.exists() or path.read_text(encoding="utf-8") != text:
+            errors.append(f"{file_name}: regenerate with tools/build_starter_workflows.py")
     if write:
         for name in RETIRED:
             (OUT_DIR / name).unlink(missing_ok=True)

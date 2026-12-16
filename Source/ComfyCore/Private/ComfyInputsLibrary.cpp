@@ -4,6 +4,7 @@
 #include "ComfyRuntimeLibrary.h"
 #include "ComfySubsystem.h"
 #include "ComfyWorkflow.h"
+#include "ComfyInterface.h"
 #include "Engine/Texture.h"
 #include "Misc/Paths.h"
 
@@ -161,68 +162,11 @@ namespace ComfyInputsPrivate
 		return Workflow->Inputs.FindByPredicate([&Name](const FComfyWorkflowInput& Input) { return Input.Name.Equals(Name, ESearchCase::IgnoreCase); });
 	}
 
-	static bool IsWholeNumber(const FString& Value)
-	{
-		FString Digits = Value.TrimStartAndEnd();
-		Digits.RemoveFromStart(TEXT("-"));
-		if (Digits.IsEmpty())
-		{
-			return false;
-		}
-		for (const TCHAR Char : Digits)
-		{
-			if (!FChar::IsDigit(Char))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/** Check a value against its input and put it in the form a run takes. */
 	static bool CheckValue(const FComfyWorkflowInput& Input, FString& Value, FString& OutError)
 	{
-		const FString Label = Input.Label.IsEmpty() ? Input.Name : Input.Label;
-		switch (Input.Type)
-		{
-		case EComfyInputType::Int:
-			if (!IsWholeNumber(Value))
-			{
-				OutError = FString::Printf(TEXT("%s (%s) takes a whole number, not \"%s\"."), *Label, *Input.Name, *Value);
-				return false;
-			}
-			break;
-		case EComfyInputType::Seed:
-			if (!IsWholeNumber(Value))
-			{
-				OutError = FString::Printf(TEXT("%s (%s) takes a whole number, or -1 for a new seed every run, not \"%s\"."), *Label, *Input.Name, *Value);
-				return false;
-			}
-			if (Value.TrimStart().StartsWith(TEXT("-")))
-			{
-				Value = LexToString(UComfyRuntimeLibrary::NewSeed());
-			}
-			break;
-		case EComfyInputType::Float:
-			if (!Value.TrimStartAndEnd().IsNumeric())
-			{
-				OutError = FString::Printf(TEXT("%s (%s) takes a number, not \"%s\"."), *Label, *Input.Name, *Value);
-				return false;
-			}
-			break;
-		case EComfyInputType::Bool:
-			Value = Value.ToBool() ? TEXT("true") : TEXT("false");
-			break;
-		case EComfyInputType::Enum:
-			if (Input.Options.Num() > 0 && !Input.Options.Contains(Value))
-			{
-				OutError = FString::Printf(TEXT("%s (%s) can't be \"%s\". Choose one of: %s."), *Label, *Input.Name, *Value, *FString::Join(Input.Options, TEXT(", ")));
-				return false;
-			}
-			break;
-		default:
-			break;
-		}
+		const auto Checked = ComfyInterface::FromText(Input, Value, OutError);
+		if (!Checked) return false;
+		Value = ComfyInterface::TextOf(Checked);
 		return true;
 	}
 }
@@ -305,15 +249,6 @@ bool UComfyInputsLibrary::ResolveComfyInputs(const UComfyWorkflow* Workflow, con
 			return false;
 		}
 		OutValues.Add(Input->Name, Path);
-	}
-
-	// A game wants a new image each run, so a seed nobody set gets a new one rather than the graph's fixed value.
-	for (const FComfyWorkflowInput& Input : Workflow->Inputs)
-	{
-		if (Input.Type == EComfyInputType::Seed && !OutValues.Contains(Input.Name))
-		{
-			OutValues.Add(Input.Name, LexToString(UComfyRuntimeLibrary::NewSeed()));
-		}
 	}
 
 	if (Unknown.Num() > 0)
