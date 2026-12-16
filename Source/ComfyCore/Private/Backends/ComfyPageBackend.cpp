@@ -64,11 +64,7 @@ void FComfyPageBackend::Probe(TFunction<void(const FComfyBackendStatus&)> Callba
 			const TSharedPtr<FJsonObject> Info = Parse(Result);
 			if (Info.IsValid())
 			{
-				for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Info->Values)
-				{
-					Status.NodeClasses.Add(Pair.Key);
-				}
-				ComfyTypes::ReadInputOptions(Info, Status.InputOptions);
+				ComfyBackendShared::ReadCatalog(Info, Status);
 			}
 			Status.Summary = FString::Printf(TEXT("Comfy Cloud, %d node types"), Status.NodeClasses.Num());
 		}
@@ -108,14 +104,20 @@ void FComfyPageBackend::UploadFile(const FString& LocalPath, FUploadCallback Cal
 			Callback(false, nullptr, FString::Printf(TEXT("Uploading %s to Comfy Cloud failed: %s"), *FileName, *Error));
 			return;
 		}
-		const FString Name = Uploaded->GetStringField(TEXT("name"));
-		const FString Subfolder = Uploaded->GetStringField(TEXT("subfolder"));
+		FString Name, Subfolder;
+		if (!Uploaded->HasTypedField<EJson::String>(TEXT("name")) || !Uploaded->TryGetStringField(TEXT("name"), Name) || Name.IsEmpty())
+		{
+			Callback(false, nullptr, TEXT("Comfy Cloud returned no uploaded file name."));
+			return;
+		}
+		Uploaded->TryGetStringField(TEXT("subfolder"), Subfolder);
 		Callback(true, MakeShared<FJsonValueString>(Subfolder.IsEmpty() ? Name : Subfolder + TEXT("/") + Name), FString());
 	}, 300.f);
 }
 
 void FComfyPageBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& Graph, FResultCallback Callback)
 {
+	if (Job->IsFinished()) return;
 	const TSharedPtr<IComfyPageChannel> Page = Channel.Pin();
 	if (!Page.IsValid() || !Page->IsReady())
 	{
@@ -123,7 +125,8 @@ void FComfyPageBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& Gr
 		return;
 	}
 	const TSharedRef<FJsonObject> Args = MakeShared<FJsonObject>();
-	Args->SetObjectField(TEXT("prompt"), Graph);
+	// The page serializes the graph once more. Preserve exact integer and decimal tokens through JavaScript.
+	Args->SetStringField(TEXT("promptJson"), ComfyHttp::JsonToString(Graph));
 	// The canvas save, when there is one, so the run shows its graph in Comfy Cloud's history.
 	if (Job->Workflow && !Job->Workflow->UiGraphJson.IsEmpty())
 	{
@@ -132,8 +135,10 @@ void FComfyPageBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& Gr
 			Args->SetObjectField(TEXT("workflow"), Canvas);
 		}
 	}
+	Job->RecordGraph(Graph);
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
-	Page->Call(TEXT("queue"), Write(Args), [WeakJob, Callback](bool bOk, const FString& Result, const FString& Error)
+	TWeakPtr<IComfyBackend> WeakThis = AsShared();
+	Page->Call(TEXT("queue"), Write(Args), [WeakJob, WeakThis, Callback](bool bOk, const FString& Result, const FString& Error)
 	{
 		UComfyJob* Job = WeakJob.Get();
 		if (!Job)
@@ -142,12 +147,20 @@ void FComfyPageBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& Gr
 		}
 		const TSharedPtr<FJsonObject> Queued = bOk ? Parse(Result) : nullptr;
 		FString PromptId;
-		if (!Queued.IsValid() || !Queued->TryGetStringField(TEXT("prompt_id"), PromptId))
+		if (!ComfyBackendShared::ReadId(Queued, TEXT("prompt_id"), PromptId))
 		{
-			Callback(false, FString::Printf(TEXT("Comfy Cloud didn't accept the workflow: %s"), *Error));
+			Callback(false, FString::Printf(TEXT("Couldn't confirm submission on Comfy Cloud. Check the queue before trying again. %s"), *Error));
 			return;
 		}
 		Job->RemoteId = PromptId;
+		if (Job->IsFinished())
+		{
+			if (TSharedPtr<IComfyBackend> Backend = WeakThis.Pin(); Backend && Job->State == EComfyJobState::Canceled)
+			{
+				Backend->CancelJob(Job);
+			}
+			return;
+		}
 		Callback(true, FString());
 	}, 60.f);
 }
@@ -166,7 +179,7 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 	Page->Call(TEXT("status"), Write(Args), [WeakJob, Callback](bool bOk, const FString& Result, const FString& Error)
 	{
 		UComfyJob* Job = WeakJob.Get();
-		if (!Job)
+		if (!Job || Job->IsFinished())
 		{
 			return;
 		}
@@ -183,20 +196,20 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 		if (Detail->TryGetObjectField(TEXT("progress"), Live) && Live)
 		{
 			FComfyProgress Progress = Job->Progress;
-			const double Value = (*Live)->GetNumberField(TEXT("value"));
-			const double Max = (*Live)->GetNumberField(TEXT("max"));
+			double Value, Max;
 			(*Live)->TryGetStringField(TEXT("node"), Progress.CurrentNode);
-			if (Max > 0)
+			if ((*Live)->TryGetNumberField(TEXT("value"), Value) && (*Live)->TryGetNumberField(TEXT("max"), Max) && Max > 0)
 			{
-				Progress.Fraction = float(Value / Max);
+				Progress.Fraction = FMath::Clamp(float(Value / Max), 0.f, 1.f);
 				Progress.Message = FString::Printf(TEXT("Node %s: %d/%d"), *Progress.CurrentNode, int32(Value), int32(Max));
 			}
 			Job->SetProgress(Progress);
 		}
 
 		// Comfy Cloud's jobs API: pending, in_progress, completed, failed, cancelled.
-		const FString State = Detail->GetStringField(TEXT("status"));
-		if (State == TEXT("pending") || State.IsEmpty())
+		FString State;
+		Detail->TryGetStringField(TEXT("status"), State);
+		if (State == TEXT("pending"))
 		{
 			if (Job->State == EComfyJobState::Pending)
 			{
@@ -211,7 +224,7 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 			Callback(EComfyPollResult::Pending, FString(), 1.f);
 			return;
 		}
-		if (State == TEXT("cancelled"))
+		if (State == TEXT("cancelled") || State == TEXT("canceled"))
 		{
 			Callback(EComfyPollResult::Canceled, TEXT("Canceled on Comfy Cloud."), 0.f);
 			return;
@@ -222,19 +235,28 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 			const TSharedPtr<FJsonObject>* ExecutionError = nullptr;
 			if (Detail->TryGetObjectField(TEXT("execution_error"), ExecutionError) && ExecutionError)
 			{
-				const FString Type = (*ExecutionError)->GetStringField(TEXT("exception_type"));
+				FString Type;
+				(*ExecutionError)->TryGetStringField(TEXT("exception_type"), Type);
 				if (Type == TEXT("InterruptProcessingException"))
 				{
 					Callback(EComfyPollResult::Canceled, TEXT("Interrupted on Comfy Cloud."), 0.f);
 					return;
 				}
-				Message = FString::Printf(TEXT("Node %s (%s) raised: %s"), *(*ExecutionError)->GetStringField(TEXT("node_id")),
-					*(*ExecutionError)->GetStringField(TEXT("node_type")), *(*ExecutionError)->GetStringField(TEXT("exception_message")));
+				FString NodeId, NodeType, Reason;
+				(*ExecutionError)->TryGetStringField(TEXT("node_id"), NodeId);
+				(*ExecutionError)->TryGetStringField(TEXT("node_type"), NodeType);
+				(*ExecutionError)->TryGetStringField(TEXT("exception_message"), Reason);
+				if (!Reason.IsEmpty()) Message = FString::Printf(TEXT("Node %s (%s) raised: %s"), *NodeId, *NodeType, *Reason);
 			}
 			Callback(EComfyPollResult::Failed, Message, 0.f);
 			return;
 		}
 
+		if (State != TEXT("completed"))
+		{
+			Callback(EComfyPollResult::Failed, FString::Printf(TEXT("Unknown or missing Comfy Cloud job status '%s'."), *State), 0.f);
+			return;
+		}
 		const TSharedPtr<FJsonObject>* NodeOutputs = nullptr;
 		if (!Detail->TryGetObjectField(TEXT("outputs"), NodeOutputs) || !NodeOutputs)
 		{
@@ -249,6 +271,11 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 
 void FComfyPageBackend::Download(const FComfyOutputFile& OutputFile, FResultCallback Callback)
 {
+	if (OutputFile.InlineText.IsSet())
+	{
+		ComfyBackendShared::SaveText(OutputFile, MoveTemp(Callback));
+		return;
+	}
 	const TSharedPtr<IComfyPageChannel> Page = Channel.Pin();
 	if (!Page.IsValid() || !Page->IsReady())
 	{
@@ -265,7 +292,8 @@ void FComfyPageBackend::Download(const FComfyOutputFile& OutputFile, FResultCall
 	{
 		const TSharedPtr<FJsonObject> Fetched = bOk ? Parse(Result) : nullptr;
 		TArray<uint8> Bytes;
-		if (!Fetched.IsValid() || !FBase64::Decode(Fetched->GetStringField(TEXT("data")), Bytes))
+		FString Data;
+		if (!Fetched.IsValid() || !Fetched->TryGetStringField(TEXT("data"), Data) || !FBase64::Decode(Data, Bytes))
 		{
 			Callback(false, FString::Printf(TEXT("Downloading %s from Comfy Cloud failed: %s"), *FileName, *Error));
 			return;

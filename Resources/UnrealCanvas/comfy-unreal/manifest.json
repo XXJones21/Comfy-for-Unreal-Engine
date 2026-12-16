@@ -1,0 +1,8 @@
+{
+  "id": "comfy-unreal",
+  "name": "Comfy for Unreal",
+  "version": "0.2.0",
+  "apiVersion": 1,
+  "namespaces": ["comfyunreal"],
+  "contributes": { "nodeKinds": ["comfyunreal.workflow"] }
+}

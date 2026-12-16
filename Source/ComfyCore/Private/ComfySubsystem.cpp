@@ -1,6 +1,9 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfySubsystem.h"
+#include "ComfyInterface.h"
+#include "ComfyRouterModel.h"
+#include "ComfyJson.h"
 #include "ComfyInputsLibrary.h"
 #include "ComfyCoreModule.h"
 #include "ComfyJob.h"
@@ -26,6 +29,41 @@
 #include "HAL/FileManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/App.h"
+#include "UObject/Package.h"
+
+namespace ComfyProfile
+{
+	static bool UsesSharedKey(const FComfyBackendProfile& Profile)
+	{
+		const FString Origin = ComfyHttp::Origin(Profile.BaseUrl);
+		switch (Profile.Kind)
+		{
+		case EComfyBackendKind::Cloud: return Origin == TEXT("https://cloud.comfy.org");
+		case EComfyBackendKind::Router: return Origin == TEXT("https://api.comfy.org");
+		case EComfyBackendKind::Deployment: return Origin.StartsWith(TEXT("https://")) && Origin.EndsWith(TEXT(".run.comfy.app"));
+		default: return false;
+		}
+	}
+
+	static bool CanUsePage(const FComfyBackendProfile& Profile)
+	{
+		return Profile.Kind == EComfyBackendKind::Cloud && Profile.ProjectId.IsEmpty() && UsesSharedKey(Profile);
+	}
+
+	static FString Validate(const FComfyBackendProfile& Profile)
+	{
+		if (!ComfyHttp::IsValidBaseUrl(Profile.BaseUrl)) return TEXT("Use an HTTP(S) backend URL without credentials, query or fragment.");
+		if (!Profile.ProjectId.IsEmpty())
+		{
+			if (Profile.Kind != EComfyBackendKind::Cloud && Profile.Kind != EComfyBackendKind::Deployment)
+				return TEXT("Only Cloud and deployment profiles support a project id.");
+			if (Profile.ProjectId.Len() > 128) return TEXT("A project id can have at most 128 characters.");
+			for (TCHAR C : Profile.ProjectId)
+				if (C < 33 || C > 126) return TEXT("Use printable ASCII without spaces for the project id.");
+		}
+		return {};
+	}
+}
 
 UComfySubsystem* UComfySubsystem::Get()
 {
@@ -96,7 +134,10 @@ bool UComfySubsystem::GetBackendProfile(FName Backend, FComfyBackendProfile& Out
 	{
 		OutProfile = *Found;
 		// A local ComfyUI found on another port stands in for the configured address.
-		if (const FString* Resolved = ResolvedUrls.Find(Found->Name))
+		OutProfile.BaseUrl.RemoveFromEnd(TEXT("/"));
+		if (!ComfyProfile::Validate(OutProfile).IsEmpty()) return false;
+		if (const FString* Resolved = ResolvedUrls.Find(Found->Name); Resolved && Found->Kind == EComfyBackendKind::Local
+			&& Found->LocalProtocol == EComfyLocalProtocol::Native && Found->bFindLocalComfy && !Found->bSendPartnerNodeKey)
 		{
 			OutProfile.BaseUrl = *Resolved;
 		}
@@ -107,7 +148,8 @@ bool UComfySubsystem::GetBackendProfile(FName Backend, FComfyBackendProfile& Out
 
 void UComfySubsystem::ResolveLocalProfile(const FComfyBackendProfile& Configured, bool bSearch, TFunction<void(const FComfyBackendProfile&, const FString&, EComfyDesktopInstall)> Done)
 {
-	if (Configured.Kind != EComfyBackendKind::Local || !Configured.bFindLocalComfy)
+	if (Configured.Kind != EComfyBackendKind::Local || !Configured.bFindLocalComfy || Configured.UsesApiV2()
+		|| Configured.bSendPartnerNodeKey)
 	{
 		Done(Configured, FString(), EComfyDesktopInstall::Unknown);
 		return;
@@ -185,46 +227,41 @@ void UComfySubsystem::SetSessionApiKey(const FString& ApiKey)
 
 FString UComfySubsystem::ResolveApiKey(const FComfyBackendProfile& Profile) const
 {
-	if (!Profile.ApiKeyEnvironmentVariable.IsEmpty())
+	FString Variable;
+	switch (GetApiKeySource(Profile, Variable))
 	{
-		const FString FromEnv = FPlatformMisc::GetEnvironmentVariable(*Profile.ApiKeyEnvironmentVariable);
-		if (!FromEnv.IsEmpty())
-		{
-			return FromEnv;
-		}
+	case EComfyApiKeySource::Environment: return FPlatformMisc::GetEnvironmentVariable(*Variable).TrimStartAndEnd();
+	case EComfyApiKeySource::Session: return SessionApiKey.TrimStartAndEnd();
+	case EComfyApiKeySource::EditorPreferences: return GetDefault<UComfyUserSettings>()->ApiKey.TrimStartAndEnd();
+	default: return {};
 	}
-	// comfy-cli's workspace key, so a machine set up for `comfy build` / `comfy deploy` works as is.
-	const FString FromCli = FPlatformMisc::GetEnvironmentVariable(TEXT("COMFY_CLOUD_API_KEY"));
-	if (!FromCli.IsEmpty())
-	{
-		return FromCli;
-	}
-	if (!SessionApiKey.IsEmpty())
-	{
-		return SessionApiKey;
-	}
-	return GetDefault<UComfyUserSettings>()->ApiKey;
 }
 
 EComfyApiKeySource UComfySubsystem::GetApiKeySource(const FComfyBackendProfile& Profile, FString& OutName) const
 {
-	// The same order as ResolveApiKey.
 	OutName.Reset();
-	if (!Profile.ApiKeyEnvironmentVariable.IsEmpty() && !FPlatformMisc::GetEnvironmentVariable(*Profile.ApiKeyEnvironmentVariable).IsEmpty())
+	if (!ComfyProfile::Validate(Profile).IsEmpty()) return EComfyApiKeySource::None;
+	const bool bShared = ComfyProfile::UsesSharedKey(Profile);
+	const FString Variable = Profile.ApiKeyEnvironmentVariable.TrimStartAndEnd();
+	const bool bGlobal = Variable.Equals(TEXT("COMFY_API_KEY"), ESearchCase::IgnoreCase)
+		|| Variable.Equals(TEXT("COMFY_CLOUD_API_KEY"), ESearchCase::IgnoreCase);
+	// Local proxies and custom origins may only use a dedicated variable. Never infer a Cloud key.
+	if (!bShared && (bGlobal || Variable.IsEmpty())) return EComfyApiKeySource::None;
+	if (Profile.Kind == EComfyBackendKind::Local && !Profile.UsesApiV2() && !Profile.bSendPartnerNodeKey)
+		return EComfyApiKeySource::None;
+	if (!Variable.IsEmpty() && !FPlatformMisc::GetEnvironmentVariable(*Variable).TrimStartAndEnd().IsEmpty())
 	{
-		OutName = Profile.ApiKeyEnvironmentVariable;
+		OutName = Variable;
 		return EComfyApiKeySource::Environment;
 	}
-	if (!FPlatformMisc::GetEnvironmentVariable(TEXT("COMFY_CLOUD_API_KEY")).IsEmpty())
+	if (!bShared || (!Variable.IsEmpty() && !bGlobal)) return EComfyApiKeySource::None;
+	if (bGlobal && !FPlatformMisc::GetEnvironmentVariable(TEXT("COMFY_CLOUD_API_KEY")).TrimStartAndEnd().IsEmpty())
 	{
 		OutName = TEXT("COMFY_CLOUD_API_KEY");
 		return EComfyApiKeySource::Environment;
 	}
-	if (!SessionApiKey.IsEmpty())
-	{
-		return EComfyApiKeySource::Session;
-	}
-	return GetDefault<UComfyUserSettings>()->ApiKey.IsEmpty() ? EComfyApiKeySource::None : EComfyApiKeySource::EditorPreferences;
+	if (!SessionApiKey.TrimStartAndEnd().IsEmpty()) return EComfyApiKeySource::Session;
+	return GetDefault<UComfyUserSettings>()->ApiKey.TrimStartAndEnd().IsEmpty() ? EComfyApiKeySource::None : EComfyApiKeySource::EditorPreferences;
 }
 
 bool UComfySubsystem::IsApiKeyRefused(const FComfyBackendProfile& Profile) const
@@ -238,8 +275,8 @@ TSharedPtr<IComfyBackend> UComfySubsystem::GetOrCreateBackend(const FComfyBacken
 {
 	const FString Key = ResolveApiKey(Profile);
 	// Comfy Cloud without a usable key runs through the signed-in Comfy Studio page.
-	const bool bViaPage = Profile.Kind == EComfyBackendKind::Cloud && (Key.IsEmpty() || IsApiKeyRefused(Profile)) && PageChannel.IsValid();
-	const FString Fingerprint = FString::Printf(TEXT("%d|%s|%d|%d|%s|%d"), int32(Profile.Kind), *Profile.BaseUrl, int32(Profile.LocalProtocol), Profile.bSendPartnerNodeKey ? 1 : 0, *FMD5::HashAnsiString(*Key), bViaPage ? 1 : 0);
+	const bool bViaPage = ComfyProfile::CanUsePage(Profile) && (Key.IsEmpty() || IsApiKeyRefused(Profile)) && PageChannel.IsValid();
+	const FString Fingerprint = FString::Printf(TEXT("%d|%s|%d|%d|%s|%d"), int32(Profile.Kind), *Profile.BaseUrl, int32(Profile.LocalProtocol), Profile.bSendPartnerNodeKey ? 1 : 0, *FMD5::HashAnsiString(*Key), bViaPage ? 1 : 0) + TEXT("|") + Profile.ProjectId;
 	if (TSharedPtr<IComfyBackend>* Existing = BackendInstances.Find(Profile.Name))
 	{
 		if (BackendFingerprints.FindRef(Profile.Name) == Fingerprint)
@@ -272,29 +309,47 @@ void UComfySubsystem::ProbeBackend(FName Backend, FComfyBackendStatusDelegate On
 	{
 		FComfyBackendStatus Status;
 		Status.Backend = Backend;
-		Status.Summary = FString::Printf(TEXT("No backend named \"%s\" in Project Settings > Plugins > Comfy."), *Backend.ToString());
+		const auto* Configured = GetDefault<UComfySettings>()->FindBackend(Backend.IsNone() ? GetActiveBackend() : Backend);
+		Status.Summary = Configured ? ComfyProfile::Validate(*Configured) : FString::Printf(TEXT("No backend named '%s' in Project Settings > Plugins > Comfy."), *Backend.ToString());
 		OnStatus.ExecuteIfBound(Status);
 		return;
 	}
 
+	Statuses.Remove(Profile.Name);
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
-	auto Finish = [WeakThis, OnStatus](const FComfyBackendStatus& Raw)
+	const FString KeyHash = FMD5::HashAnsiString(*ResolveApiKey(Profile));
+	auto Finish = [WeakThis, OnStatus, Profile, KeyHash](const FComfyBackendStatus& Raw)
 	{
 		FComfyBackendStatus Status = Raw;
 		if (UComfySubsystem* This = WeakThis.Get())
 		{
 			FComfyBackendProfile Checked;
-			if (Raw.bApiKeyRefused && This->GetBackendProfile(Raw.Backend, Checked) && !This->IsApiKeyRefused(Checked))
+			if (!This->GetBackendProfile(Raw.Backend, Checked) || Profile.Kind != Checked.Kind
+				|| Profile.ProjectId != Checked.ProjectId || Profile.LocalProtocol != Checked.LocalProtocol
+				|| (Profile.Kind != EComfyBackendKind::Local && Profile.BaseUrl != Checked.BaseUrl)
+				|| KeyHash != FMD5::HashAnsiString(*This->ResolveApiKey(Checked)))
+			{
+				Status.bReachable = false;
+				Status.Summary = TEXT("Profile changed during the check. Probe it again.");
+				OnStatus.ExecuteIfBound(Status);
+				return;
+			}
+			if (Raw.bApiKeyRefused && !This->ResolveApiKey(Checked).IsEmpty() && !This->IsApiKeyRefused(Checked))
 			{
 				// Remember the refusal, so this key isn't used again; a different key is.
 				This->RefusedKeyHashes.Add(Raw.Backend, FMD5::HashAnsiString(*This->ResolveApiKey(Checked)));
 				This->RefusedKeyDetails.Add(Raw.Backend, Raw.Summary);
-				if (Checked.Kind == EComfyBackendKind::Cloud && This->PageChannel.IsValid())
+				if (ComfyProfile::CanUsePage(Checked) && This->PageChannel.IsValid())
 				{
 					// Comfy Cloud can still run with the sign-in: check it that way instead.
 					This->ProbeBackend(Raw.Backend, OnStatus);
 					return;
 				}
+			}
+			if (Raw.bReachable && !Raw.bApiKeyRefused && !ComfyProfile::CanUsePage(Checked))
+			{
+				This->RefusedKeyHashes.Remove(Raw.Backend);
+				This->RefusedKeyDetails.Remove(Raw.Backend);
 			}
 			This->Statuses.Add(Raw.Backend, Raw);
 			Status = This->Decorate(Raw);
@@ -317,6 +372,7 @@ void UComfySubsystem::ProbeBackend(FName Backend, FComfyBackendStatusDelegate On
 		ComfyHttp::Send(TEXT("GET"), Profile.BaseUrl + TEXT("/v2/models?limit=1"), { { TEXT("Authorization"), TEXT("Bearer ") + Key } }, [Status, Profile, Finish](const ComfyHttp::FResponse& Response) mutable
 		{
 			Status.bReachable = Response.IsOk();
+			Status.bApiKeyRefused = Response.Code == 401 || Response.Code == 403;
 			Status.Summary = Response.IsOk() ? FString::Printf(TEXT("Comfy Router at %s, key accepted"), *Profile.BaseUrl) : Response.Describe(TEXT("Comfy Router"));
 			Finish(Status);
 		}, 15.f);
@@ -370,7 +426,7 @@ void UComfySubsystem::ProbeBackend(FName Backend, FComfyBackendStatusDelegate On
 FComfyBackendStatus UComfySubsystem::Decorate(const FComfyBackendStatus& Raw) const
 {
 	FComfyBackendProfile Profile;
-	if (!GetBackendProfile(Raw.Backend, Profile) || Profile.Kind != EComfyBackendKind::Cloud)
+	if (!GetBackendProfile(Raw.Backend, Profile) || !ComfyProfile::CanUsePage(Profile))
 	{
 		return Raw;
 	}
@@ -492,14 +548,21 @@ bool UComfySubsystem::SpendsCredits(FName Backend, const UComfyWorkflow* Workflo
 	{
 		return false;
 	}
-	return Profile.Kind != EComfyBackendKind::Local || (Workflow && Workflow->bUsesPartnerNodes);
+	if (Profile.Kind != EComfyBackendKind::Local) return true;
+	if (!Workflow) return false;
+	if (const auto* Status = Statuses.Find(Profile.Name); Status && Status->bCatalogChecked && !Status->NodeClasses.IsEmpty())
+	{
+		for (const auto& Node : Workflow->RequiredNodeClasses)
+			if (Status->PartnerNodeClasses.Contains(Node)) return true;
+	}
+	return Workflow->bUsesPartnerNodes;
 }
 
 TArray<FString> UComfySubsystem::GetMissingNodeClasses(FName Backend, const UComfyWorkflow* Workflow) const
 {
 	TArray<FString> Missing;
 	const FComfyBackendStatus* Status = Statuses.Find(Backend.IsNone() ? GetActiveBackend() : Backend);
-	if (!Workflow || !Status || Status->NodeClasses.Num() == 0)
+	if (!Workflow || !Status || !Status->bCatalogChecked)
 	{
 		return Missing;
 	}
@@ -532,6 +595,7 @@ FString UComfySubsystem::GetDefaultInputValue(FName Backend, const UComfyWorkflo
 	{
 		return FString();
 	}
+	if (Input.bLinked || Input.Type == EComfyInputType::File) return {};
 	if (Input.Type != EComfyInputType::Model)
 	{
 		return Input.DefaultValue;
@@ -548,24 +612,26 @@ FString UComfySubsystem::GetDefaultInputValue(FName Backend, const UComfyWorkflo
 TArray<FComfyWorkflowInput> UComfySubsystem::GetMissingModels(FName Backend, const UComfyWorkflow* Workflow, const TMap<FString, FString>& Inputs) const
 {
 	TArray<FComfyWorkflowInput> Missing;
-	if (!Workflow)
+	const FComfyBackendStatus* Status = Statuses.Find(Backend.IsNone() ? GetActiveBackend() : Backend);
+	if (!Workflow || !Status)
 	{
 		return Missing;
 	}
 	for (const FComfyWorkflowInput& Input : Workflow->Inputs)
 	{
-		if (Input.Type != EComfyInputType::Model)
+		if (Input.bLinked || Input.Type != EComfyInputType::Model)
 		{
 			continue;
 		}
-		const TArray<FString> Options = GetInputOptions(Backend, Workflow, Input.Name);
-		if (Options.Num() == 0)
+		// An absent catalog entry is unknown. An explicit empty choice list means no models are installed.
+		const auto* Options = Status->InputOptions.Find(Workflow->GetNodeClass(Input.NodeId) + TEXT(".") + Input.InputName);
+		if (!Options)
 		{
 			continue;
 		}
 		const FString* Given = Inputs.Find(Input.Name);
 		const FString Value = Given && !Given->IsEmpty() ? *Given : GetDefaultInputValue(Backend, Workflow, Input.Name);
-		if (Value.IsEmpty() || !Options.Contains(Value))
+		if (Value.IsEmpty() || !Options->Contains(Value))
 		{
 			Missing.Add(Input);
 		}
@@ -682,17 +748,28 @@ UComfyJob* UComfySubsystem::RunWorkflowWithInputs(UComfyWorkflow* Workflow, cons
 
 UComfyJob* UComfySubsystem::RunWorkflow(UComfyWorkflow* Workflow, const TMap<FString, FString>& Inputs, FName Backend)
 {
+	return RunWorkflowChecked(Workflow, Inputs, Backend, true);
+}
+
+UComfyJob* UComfySubsystem::RunWorkflowChecked(UComfyWorkflow* Workflow, const TMap<FString, FString>& Inputs, FName Backend, bool bAllowCreditSpend)
+{
 	const FName BackendName = Backend.IsNone() ? GetActiveBackend() : Backend;
 	UComfyJob* Job = NewJob(BackendName, Workflow ? Workflow->GetDisplayNameString() : TEXT("(no workflow)"));
-	Job->Workflow = Workflow;
+	Job->SourceWorkflow = Workflow;
 	Job->Inputs = Inputs;
 	if (Workflow)
 	{
+		Job->WorkflowPath = Workflow->HasAnyFlags(RF_Transient) ? FString() : Workflow->GetPathName();
+		Job->WorkflowName = Workflow->GetDisplayNameString();
+		Job->WorkflowSource = Workflow->SourceFile;
+		Job->Workflow = DuplicateObject<UComfyWorkflow>(Workflow, Job);
+		Job->Workflow->SetFlags(RF_Transient);
+		Workflow = Job->Workflow;
 		// Model files differ between machines and Cloud, so an unset model input takes this backend's best match.
 		for (const FComfyWorkflowInput& Input : Workflow->Inputs)
 		{
 			const FString* Value = Inputs.Find(Input.Name);
-			if (Input.Type == EComfyInputType::Model && (!Value || Value->IsEmpty()))
+			if (!Input.bLinked && Input.Type == EComfyInputType::Model && (!Value || Value->IsEmpty()))
 			{
 				Job->Inputs.Add(Input.Name, GetDefaultInputValue(BackendName, Workflow, Input.Name));
 			}
@@ -707,23 +784,41 @@ UComfyJob* UComfySubsystem::RunWorkflow(UComfyWorkflow* Workflow, const TMap<FSt
 	FComfyBackendProfile Profile;
 	if (!GetBackendProfile(BackendName, Profile))
 	{
+		if (const auto* Configured = GetDefault<UComfySettings>()->FindBackend(BackendName))
+		{
+			Job->Fail(ComfyProfile::Validate(*Configured));
+			return Job;
+		}
 		Job->Fail(FString::Printf(TEXT("No backend named \"%s\". Backends: %s"), *BackendName.ToString(), *FString::JoinBy(GetBackendNames(), TEXT(", "), [](FName N) { return N.ToString(); })));
 		return Job;
 	}
 	Job->BackendKind = Profile.Kind;
+	Job->ProjectId = Profile.ProjectId;
+	Job->bAllowCreditSpend = bAllowCreditSpend && Profile.bAllowCreditSpend;
+	if (!Job->bAllowCreditSpend && Profile.Kind != EComfyBackendKind::Local)
+	{
+		Job->Fail(TEXT("This backend spends Comfy credits. Spending was not allowed."));
+		return Job;
+	}
+	if (Profile.Kind != EComfyBackendKind::Local && (ResolveApiKey(Profile).IsEmpty() || IsApiKeyRefused(Profile))
+		&& !(ComfyProfile::CanUsePage(Profile) && PageChannel.IsValid()))
+	{
+		Job->Fail(TEXT("This profile needs a valid API key. Project-scoped jobs cannot use page sign-in."));
+		return Job;
+	}
 	if (Profile.Kind == EComfyBackendKind::Router)
 	{
 		Job->Fail(TEXT("Comfy Router runs single models, not workflows. Pick a Desktop, Cloud or deployment backend, or call Run Router Model."));
 		return Job;
 	}
 	const TArray<FString> Missing = GetMissingNodeClasses(BackendName, Workflow);
-	if (Missing.Num() > 0)
+	if (Job->bAllowCreditSpend && Missing.Num() > 0)
 	{
 		Job->Fail(FString::Printf(TEXT("%s doesn't have these nodes: %s. Install them (ComfyUI Manager) or run on another backend."), *BackendName.ToString(), *FString::Join(Missing, TEXT(", "))));
 		return Job;
 	}
 	const TArray<FComfyWorkflowInput> MissingModels = GetMissingModels(BackendName, Workflow, Job->Inputs);
-	if (MissingModels.Num() > 0)
+	if (Job->bAllowCreditSpend && MissingModels.Num() > 0)
 	{
 		Job->Fail(DescribeMissingModels(BackendName, MissingModels));
 		return Job;
@@ -738,6 +833,22 @@ UComfyJob* UComfySubsystem::RunWorkflow(UComfyWorkflow* Workflow, const TMap<FSt
 		}
 	}
 
+	// Check every field before discovery or upload. Freeze the random seeds for this job.
+	Job->UsedInputs = MakeShared<FJsonObject>();
+	FString Error;
+	if (!Workflow->BuildGraph(Job->Inputs, {}, Error, Job->UsedInputs))
+	{
+		Job->Fail(Error);
+		return Job;
+	}
+	for (const auto& Input : Workflow->Inputs)
+	{
+		if (Input.Type == EComfyInputType::Seed && !Input.bLinked)
+		{
+			const auto Seed = Job->UsedInputs->TryGetField(Input.Name);
+			if (Seed && Seed->Type == EJson::Number) Job->Inputs.Add(Input.Name, Seed->AsString());
+		}
+	}
 	if (Profile.Kind == EComfyBackendKind::Local && !ResolvedUrls.Contains(Profile.Name))
 	{
 		// Nothing has found this ComfyUI yet (a script or agent ran before Comfy Studio checked), so look for it first.
@@ -769,6 +880,47 @@ void UComfySubsystem::StartJob(UComfyJob* Job, const FComfyBackendProfile& Profi
 	TSharedPtr<IComfyBackend> BackendImpl = GetOrCreateBackend(Profile);
 	Job->BackendImpl = BackendImpl;
 
+	if (!Job->bAllowCreditSpend)
+	{
+		// Check the actual backend chosen for this job. Never reuse a stale catalog to permit a run.
+		Statuses.Remove(Profile.Name);
+		TWeakObjectPtr<UComfyJob> WeakJob = Job;
+		TWeakObjectPtr<UComfySubsystem> WeakThis = this;
+		BackendImpl->Probe([WeakJob, WeakThis, BackendImpl](const FComfyBackendStatus& Status)
+		{
+			auto* Current = WeakJob.Get();
+			auto* This = WeakThis.Get();
+			if (!Current || !This || Current->IsFinished()) return;
+			This->Statuses.Add(Current->Backend, Status);
+			if (!Status.bReachable || !Status.bCatalogChecked || Status.NodeClasses.IsEmpty())
+			{
+				Current->Fail(TEXT("Cannot verify credit use without a current node catalog."));
+				return;
+			}
+			for (const auto& Node : Current->Workflow->RequiredNodeClasses)
+			{
+				if (!Status.NodeClasses.Contains(Node) || Status.PartnerNodeClasses.Contains(Node))
+				{
+					Current->Fail(TEXT("Unknown or paid node while credit spending is disabled: ") + Node);
+					return;
+				}
+			}
+			const auto Missing = This->GetMissingModels(Current->Backend, Current->Workflow, Current->Inputs);
+			if (!Missing.IsEmpty())
+			{
+				Current->Fail(DescribeMissingModels(Current->Backend, Missing));
+				return;
+			}
+			This->BeginUploads(Current);
+		});
+		return;
+	}
+	BeginUploads(Job);
+}
+
+void UComfySubsystem::BeginUploads(UComfyJob* Job)
+{
+	if (Job->IsFinished()) return;
 	// Files to upload first: File inputs given a path on disk.
 	TArray<TPair<FString, FString>> PendingFiles;
 	for (const FComfyWorkflowInput& Input : Job->Workflow->Inputs)
@@ -783,7 +935,7 @@ void UComfySubsystem::StartJob(UComfyJob* Job, const FComfyBackendProfile& Profi
 	{
 		Job->SetState(EComfyJobState::Uploading);
 	}
-	UploadInputs(Job, BackendImpl, MoveTemp(PendingFiles), {});
+	UploadInputs(Job, Job->BackendImpl, MoveTemp(PendingFiles), {});
 }
 
 void UComfySubsystem::UploadInputs(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend, TArray<TPair<FString, FString>> PendingFiles, TMap<FString, TSharedPtr<FJsonValue>> References)
@@ -888,6 +1040,7 @@ void UComfySubsystem::PollJob(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend,
 			break;
 		case EComfyPollResult::Canceled:
 			Job->ErrorMessage = Error;
+			Job->FinishedAt = FDateTime::UtcNow();
 			Job->SetState(EComfyJobState::Canceled);
 			Job->OnFailed.Broadcast(Job);
 			Job->OnFinishedNative.Broadcast(Job);
@@ -946,11 +1099,16 @@ namespace ComfyRouterPrivate
 {
 	static FString ModelPath(const FComfyBackendProfile& Profile, const FString& ModelId)
 	{
-		return Profile.BaseUrl + TEXT("/v2/models/") + ModelId;
+		FString Provider, Model;
+		ModelId.Split(TEXT("/"), &Provider, &Model);
+		return Profile.BaseUrl + TEXT("/v2/models/") + ComfyHttp::UrlEncode(Provider) + TEXT("/") + ComfyHttp::UrlEncode(Model);
 	}
 
 	static FString ExtensionFromContentType(const FString& ContentType)
 	{
+		if (ContentType.Contains(TEXT("text/plain"))) return TEXT("txt");
+		if (ContentType.Contains(TEXT("flac"))) return TEXT("flac");
+		if (ContentType.Contains(TEXT("gif"))) return TEXT("gif");
 		if (ContentType.Contains(TEXT("png"))) return TEXT("png");
 		if (ContentType.Contains(TEXT("jpeg"))) return TEXT("jpg");
 		if (ContentType.Contains(TEXT("webp"))) return TEXT("webp");
@@ -961,59 +1119,40 @@ namespace ComfyRouterPrivate
 		return TEXT("bin");
 	}
 
-	static bool LooksLikeMediaUrl(const FString& Value)
+	static bool ValidId(const FString& Id)
 	{
-		if (Value.StartsWith(TEXT("data:")))
-		{
-			return true;
-		}
-		if (!Value.StartsWith(TEXT("http://")) && !Value.StartsWith(TEXT("https://")))
-		{
-			return false;
-		}
-		FString Path = Value;
-		int32 Query = INDEX_NONE;
-		if (Path.FindChar(TEXT('?'), Query))
-		{
-			Path.LeftInline(Query);
-		}
-		return ComfyTypes::KindFromFileName(Path) != EComfyOutputKind::File || Path.EndsWith(TEXT(".bin"));
+		FString Provider, Model;
+		if (!Id.Split(TEXT("/"), &Provider, &Model) || Provider.IsEmpty() || Model.IsEmpty() || Model.Contains(TEXT("/"))
+			|| Provider == TEXT(".") || Provider == TEXT("..") || Model == TEXT(".") || Model == TEXT("..")) return false;
+		for (TCHAR C : Id)
+			if (!FChar::IsAlnum(C) && !FCString::Strchr(TEXT("-_./:"), C)) return false;
+		return true;
 	}
+}
 
-	/** Collect every media URL in a Router result, wherever the model put it. */
-	static void CollectUrls(const TSharedPtr<FJsonValue>& Value, const FString& Path, TArray<TPair<FString, FString>>& Out)
+UComfyJob* UComfySubsystem::RunRouterModelFromSchema(const FString& SchemaJson, const FString& InputsJson, FName Backend, bool bAllowCreditSpend)
+{
+	FString Model, Body, Used, Error;
+	FComfyBackendProfile Profile;
+	if (!FindRouterProfile(Backend, Profile)) Error = TEXT("No valid Router profile.");
+	else if (!bAllowCreditSpend || !Profile.bAllowCreditSpend) Error = TEXT("Router spends Comfy credits. Spending was not allowed.");
+	else if (UComfyRouterModel::BuildRouterRequest(SchemaJson, InputsJson, Model, Body, Used, Error))
 	{
-		if (!Value.IsValid())
+		auto* Job = RunRouterModel(Model, Body, Profile.Name);
+		ComfyJson::Parse(Used, Job->UsedInputs);
+		if (Job->UsedInputs)
 		{
-			return;
-		}
-		switch (Value->Type)
-		{
-		case EJson::String:
-			if (LooksLikeMediaUrl(Value->AsString()))
+			for (auto It = Job->UsedInputs->Values.CreateIterator(); It; ++It)
 			{
-				Out.Emplace(Path, Value->AsString());
+				if (It.Value()->Type == EJson::String && It.Value()->AsString().StartsWith(TEXT("data:"))) It.RemoveCurrent();
 			}
-			break;
-		case EJson::Array:
-		{
-			const TArray<TSharedPtr<FJsonValue>>& Items = Value->AsArray();
-			for (int32 i = 0; i < Items.Num(); ++i)
-			{
-				CollectUrls(Items[i], FString::Printf(TEXT("%s[%d]"), *Path, i), Out);
-			}
-			break;
 		}
-		case EJson::Object:
-			for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : Value->AsObject()->Values)
-			{
-				CollectUrls(Pair.Value, Path.IsEmpty() ? Pair.Key : Path + TEXT(".") + Pair.Key, Out);
-			}
-			break;
-		default:
-			break;
-		}
+		return Job;
 	}
+	auto* Failed = NewJob(Backend, TEXT("Router model"));
+	Failed->BackendKind = EComfyBackendKind::Router;
+	Failed->Fail(Error);
+	return Failed;
 }
 
 UComfyJob* UComfySubsystem::RunRouterModel(const FString& ModelId, const FString& RequestJson, FName Backend)
@@ -1042,6 +1181,11 @@ UComfyJob* UComfySubsystem::RunRouterModel(const FString& ModelId, const FString
 		Job->Fail(TEXT("No Comfy Router backend. Add one in Project Settings > Plugins > Comfy with Kind = Router and URL https://api.comfy.org."));
 		return Job;
 	}
+	if (!Profile.bAllowCreditSpend || !ValidId(ModelId))
+	{
+		Job->Fail(TEXT("Router credit spending is disabled or the model id is invalid."));
+		return Job;
+	}
 	const FString Key = ResolveApiKey(Profile);
 	if (Key.IsEmpty())
 	{
@@ -1049,14 +1193,15 @@ UComfyJob* UComfySubsystem::RunRouterModel(const FString& ModelId, const FString
 		return Job;
 	}
 	TSharedPtr<FJsonObject> Body;
-	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(RequestJson);
-	if (!FJsonSerializer::Deserialize(Reader, Body) || !Body.IsValid())
+	if (!ComfyJson::Parse(RequestJson, Body))
 	{
 		Job->Fail(TEXT("The request body isn't a JSON object."));
 		return Job;
 	}
 
-	const ComfyHttp::FHeaders Headers = { { TEXT("Authorization"), TEXT("Bearer ") + Key }, { TEXT("Idempotency-Key"), ComfyHttp::NewIdempotencyKey() } };
+	Job->IdempotencyKey = ComfyHttp::NewIdempotencyKey();
+	Job->RecordGraph(Body);
+	const ComfyHttp::FHeaders Headers = { { TEXT("Authorization"), TEXT("Bearer ") + Key }, { TEXT("Idempotency-Key"), Job->IdempotencyKey } };
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
 	Job->SetState(EComfyJobState::Queued);
@@ -1064,27 +1209,35 @@ UComfyJob* UComfySubsystem::RunRouterModel(const FString& ModelId, const FString
 	{
 		UComfyJob* Job = WeakJob.Get();
 		UComfySubsystem* This = WeakThis.Get();
-		if (!Job || !This || Job->IsFinished())
+		if (!Job || !This) return;
+		if (!Response.IsOk() || !ComfyBackendShared::ReadId(Response.Json, TEXT("request_id"), Job->RemoteId))
 		{
+			Job->Fail(Response.Describe(FString::Printf(TEXT("Submitting to %s"), *ModelId))
+				+ TEXT(" Check the request before retrying. Idempotency key: ") + Job->IdempotencyKey);
 			return;
 		}
-		if (!Response.IsOk() || !Response.Json.IsValid())
+		const FString RequestUrl = ModelPath(Profile, ModelId) + TEXT("/requests/") + ComfyHttp::UrlEncode(Job->RemoteId);
+		auto ControlUrl = [&](const TCHAR* Field, const FString& Default)
 		{
-			Job->Fail(Response.Describe(FString::Printf(TEXT("Submitting to %s"), *ModelId)));
-			return;
-		}
-		Job->RemoteId = Response.Json->GetStringField(TEXT("request_id"));
-		FString StatusUrl = ModelPath(Profile, ModelId) + TEXT("/requests/") + Job->RemoteId + TEXT("/status");
-		FString ResponseUrl = ModelPath(Profile, ModelId) + TEXT("/requests/") + Job->RemoteId;
-		FString CancelUrl = ResponseUrl + TEXT("/cancel");
-		FString Link;
-		if (Response.Json->TryGetStringField(TEXT("status_url"), Link)) StatusUrl = ComfyHttp::ResolveLink(Profile.BaseUrl, Link);
-		if (Response.Json->TryGetStringField(TEXT("response_url"), Link)) ResponseUrl = ComfyHttp::ResolveLink(Profile.BaseUrl, Link);
-		if (Response.Json->TryGetStringField(TEXT("cancel_url"), Link)) CancelUrl = ComfyHttp::ResolveLink(Profile.BaseUrl, Link);
+			FString Link;
+			if (!Response.Json->TryGetStringField(Field, Link)) return Default;
+			FString Url = ComfyHttp::ResolveLink(Profile.BaseUrl, Link);
+			// Untrusted links may never redirect a bearer token to a different origin.
+			return ComfyHttp::IsSameOrigin(Profile.BaseUrl, Url) ? Url : Default;
+		};
+		const FString StatusUrl = ControlUrl(TEXT("status_url"), RequestUrl + TEXT("/status"));
+		const FString ResponseUrl = ControlUrl(TEXT("response_url"), RequestUrl);
+		const FString CancelUrl = ControlUrl(TEXT("cancel_url"), RequestUrl + TEXT("/cancel"));
 		Job->CancelHandler = [CancelUrl, Key]()
 		{
 			ComfyHttp::Send(TEXT("PUT"), CancelUrl, { { TEXT("Authorization"), TEXT("Bearer ") + Key } }, [](const ComfyHttp::FResponse&) {});
 		};
+		if (Job->State == EComfyJobState::Canceled)
+		{
+			Job->CancelHandler();
+			Job->SaveRecord();
+			return;
+		}
 		This->RouterPoll(Job, Profile, Key, StatusUrl, ResponseUrl, FPlatformTime::Seconds());
 	});
 	return Job;
@@ -1111,10 +1264,16 @@ void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, F
 		{
 			return;
 		}
-		const float Wait = Response.RetryAfter(2.f);
+		const float Wait = FMath::Clamp(Response.RetryAfter(2.f), 0.25f, 60.f);
 		if (Response.IsOk() && Response.Json.IsValid())
 		{
-			const FString Status = Response.Json->GetStringField(TEXT("status"));
+			FString Status;
+			if (!Response.Json->TryGetStringField(TEXT("status"), Status) ||
+				(Status != TEXT("IN_QUEUE") && Status != TEXT("IN_PROGRESS") && Status != TEXT("COMPLETED")))
+			{
+				Job->Fail(TEXT("Router returned a failed or unknown status: ") + Status);
+				return;
+			}
 			FComfyProgress Progress = Job->Progress;
 			double Position = -1;
 			if (Response.Json->TryGetNumberField(TEXT("queue_position"), Position))
@@ -1125,6 +1284,12 @@ void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, F
 			Job->SetProgress(Progress);
 			if (Status == TEXT("COMPLETED"))
 			{
+				FString ErrorType;
+				if (Response.Json->TryGetStringField(TEXT("error_type"), ErrorType) && !ErrorType.IsEmpty())
+				{
+					Job->Fail(TEXT("Router job failed: ") + ErrorType);
+					return;
+				}
 				This->RouterCollect(Job, Profile, ApiKey, ResponseUrl);
 				return;
 			}
@@ -1150,7 +1315,7 @@ void UComfySubsystem::RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile
 	using namespace ComfyRouterPrivate;
 
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
-	ComfyHttp::Send(TEXT("GET"), ResponseUrl, { { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } }, [WeakJob, Profile, ApiKey](const ComfyHttp::FResponse& Response)
+	ComfyHttp::Send(TEXT("GET"), ResponseUrl, { { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } }, [WeakJob](const ComfyHttp::FResponse& Response)
 	{
 		UComfyJob* Job = WeakJob.Get();
 		if (!Job || Job->IsFinished())
@@ -1173,13 +1338,17 @@ void UComfySubsystem::RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile
 			File.FileName = FString::Printf(TEXT("result.%s"), *ExtensionFromContentType(Response.ContentType));
 			File.Kind = ComfyTypes::KindFromFileName(File.FileName);
 			File.LocalPath = Job->GetOutputDirectory() / File.FileName;
-			FFileHelper::SaveArrayToFile(Response.Bytes, *File.LocalPath);
+			if (Response.Bytes.IsEmpty() || Response.ContentType.Contains(TEXT("json")) || !FFileHelper::SaveArrayToFile(Response.Bytes, *File.LocalPath))
+			{
+				Job->Fail(TEXT("Unreadable Router result or failed to save the file."));
+				return;
+			}
 			Job->Outputs.Add(File);
 			Job->Complete();
 			return;
 		}
 		FString ErrorType;
-		if (Response.Json->TryGetStringField(TEXT("error_type"), ErrorType))
+		if (Response.Json->TryGetStringField(TEXT("error_type"), ErrorType) && !ErrorType.IsEmpty())
 		{
 			Job->Fail(Response.Describe(TEXT("The Router request")));
 			return;
@@ -1187,61 +1356,46 @@ void UComfySubsystem::RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile
 		Job->ResultJson = Response.Body;
 		FFileHelper::SaveStringToFile(Response.Body, *(Job->GetOutputDirectory() / TEXT("result.json")));
 
-		TArray<TPair<FString, FString>> Urls;
-		CollectUrls(MakeShared<FJsonValueObject>(Response.Json), FString(), Urls);
-		if (Urls.Num() == 0)
+		auto Results = UComfyRouterModel::ExtractOutputs(Response.Json);
+		if (Results.IsEmpty())
 		{
+			// Retain provider-specific JSON results for raw Router clients.
 			Job->Complete();
 			return;
 		}
 		Job->SetState(EComfyJobState::Downloading);
-
-		struct FPending
+		struct FPending { int32 Remaining = 0; bool bFailed = false; };
+		auto Pending = MakeShared<FPending>();
+		Pending->Remaining = Results.Num();
+		for (int32 i = 0; i < Results.Num(); ++i)
 		{
-			int32 Remaining = 0;
-			bool bFailed = false;
-		};
-		TSharedRef<FPending> Pending = MakeShared<FPending>();
-		Pending->Remaining = Urls.Num();
-		for (int32 i = 0; i < Urls.Num(); ++i)
-		{
-			const FString& Url = Urls[i].Value;
+			if (Job->IsFinished()) return;
+			const auto& Result = Results[i];
 			FComfyOutputFile File;
-			File.Name = Urls[i].Key;
-			File.RemoteRef = Url;
-			if (Url.StartsWith(TEXT("data:")))
-			{
-				int32 Comma = INDEX_NONE;
-				Url.FindChar(TEXT(','), Comma);
-				const FString Header = Url.Mid(5, Comma - 5);
-				File.FileName = FString::Printf(TEXT("output_%d.%s"), i, *ExtensionFromContentType(Header));
-				File.Kind = ComfyTypes::KindFromFileName(File.FileName);
-				File.LocalPath = Job->GetOutputDirectory() / File.FileName;
-				TArray<uint8> Bytes;
-				FBase64::Decode(Url.Mid(Comma + 1), Bytes);
-				FFileHelper::SaveArrayToFile(Bytes, *File.LocalPath);
-				Job->Outputs.Add(File);
-				if (--Pending->Remaining == 0)
-				{
-					Job->Complete();
-				}
-				continue;
-			}
-			FString PathPart = Url;
-			int32 Query = INDEX_NONE;
-			if (PathPart.FindChar(TEXT('?'), Query))
-			{
-				PathPart.LeftInline(Query);
-			}
-			File.FileName = FString::Printf(TEXT("output_%d_%s"), i, *FPaths::GetCleanFilename(PathPart));
-			File.Kind = ComfyTypes::KindFromFileName(File.FileName);
+			File.Name = Result.Name;
+			File.Kind = Result.Kind;
+			File.FileName = FString::Printf(TEXT("output_%d.%s"), i, *ExtensionFromContentType(Result.ContentType));
 			File.LocalPath = Job->GetOutputDirectory() / File.FileName;
 			Job->Outputs.Add(File);
-			const bool bSameOrigin = ComfyHttp::Origin(Url) == ComfyHttp::Origin(Profile.BaseUrl);
-			ComfyHttp::Download(Url, bSameOrigin ? ComfyHttp::FHeaders{ { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } } : ComfyHttp::FHeaders(), File.LocalPath, [WeakJob, Pending](bool bOk, const FString& Error)
+			if (Result.Url.IsEmpty())
+			{
+				if (!FFileHelper::SaveArrayToFile(Result.Bytes, *File.LocalPath))
+				{
+					Job->Fail(TEXT("Could not write the inline Router result."));
+					return;
+				}
+				if (--Pending->Remaining == 0) Job->Complete();
+				continue;
+			}
+			if (ComfyHttp::Origin(Result.Url).IsEmpty())
+			{
+				Job->Fail(TEXT("Invalid Router media URL."));
+				return;
+			}
+			ComfyHttp::Download(Result.Url, {}, File.LocalPath, [WeakJob, Pending](bool bOk, const FString& Error)
 			{
 				UComfyJob* Job = WeakJob.Get();
-				if (!Job || Pending->bFailed)
+				if (!Job || Job->IsFinished() || Pending->bFailed)
 				{
 					return;
 				}
@@ -1333,9 +1487,14 @@ void UComfySubsystem::GetRouterModelSchema(const FString& ModelId, FComfyTextRes
 void UComfySubsystem::GetRouterModelSchemaNative(const FString& ModelId, TFunction<void(bool, const FString&)> OnResult, FName Backend)
 {
 	FComfyBackendProfile Profile;
-	if (!FindRouterProfile(Backend, Profile))
+	if (!FindRouterProfile(Backend, Profile) || ResolveApiKey(Profile).IsEmpty())
 	{
 		OnResult(false, TEXT("No Comfy Router backend configured."));
+		return;
+	}
+	if (!ComfyRouterPrivate::ValidId(ModelId))
+	{
+		OnResult(false, TEXT("Invalid Router model id."));
 		return;
 	}
 	ComfyHttp::Send(TEXT("GET"), ComfyRouterPrivate::ModelPath(Profile, ModelId) + TEXT("/openapi.json"), { { TEXT("Authorization"), TEXT("Bearer ") + ResolveApiKey(Profile) } }, [OnResult, ModelId](const ComfyHttp::FResponse& Response)
@@ -1352,7 +1511,7 @@ void UComfySubsystem::ListRouterModels(const FString& Cursor, FComfyTextResultDe
 void UComfySubsystem::ListRouterModelsNative(const FString& Cursor, TFunction<void(bool, const FString&)> OnResult, FName Backend)
 {
 	FComfyBackendProfile Profile;
-	if (!FindRouterProfile(Backend, Profile))
+	if (!FindRouterProfile(Backend, Profile) || ResolveApiKey(Profile).IsEmpty())
 	{
 		OnResult(false, TEXT("No Comfy Router backend configured."));
 		return;
@@ -1385,42 +1544,48 @@ TArray<UComfyWorkflow*> UComfySubsystem::GetBuiltInWorkflows(bool bReload)
 		IFileManager::Get().FindFiles(Files, *(Folder / TEXT("*.json")), true, false);
 		Files.Sort();
 
+		// Preserve the original starter order and append the paired editor templates.
+		TArray<TObjectPtr<UComfyWorkflow>> Templates;
 		for (const FString& File : Files)
 		{
-			// The editor saves each built-in as an asset, so Blueprints can reference it and a game cooks it; prefer that.
 			const FString AssetName = FPaths::GetBaseFilename(File);
 			const FString PackageName = FString(UComfyWorkflow::BuiltInAssetPath) / AssetName;
-			if (FPackageName::DoesPackageExist(PackageName))
+			UComfyWorkflow* Workflow = FPackageName::DoesPackageExist(PackageName)
+				? LoadObject<UComfyWorkflow>(nullptr, *(PackageName + TEXT(".") + AssetName), nullptr, LOAD_NoWarn | LOAD_Quiet)
+				: nullptr;
+			FComfyBuiltInSource Source;
+			FString Error;
+			if (!Source.Read(Folder / File, Error))
 			{
-				if (UComfyWorkflow* Asset = LoadObject<UComfyWorkflow>(nullptr, *(PackageName + TEXT(".") + AssetName), nullptr, LOAD_NoWarn | LOAD_Quiet))
+				UE_LOG(LogComfy, Warning, TEXT("Could not read built-in workflow %s: %s"), *File, *Error);
+				if (!Workflow) continue;
+			}
+			// Prefer a current asset for Blueprint references. Commandlets and read-only plugin installs
+			// cannot refresh a stale generated asset, so use the new document in memory only.
+			else if (!Workflow || (!Workflow->BuiltInSourceHash.IsEmpty() && !Workflow->GetPackage()->IsDirty()
+				&& Workflow->BuiltInSourceHash != Source.Hash))
+			{
+				const FName BaseName(*AssetName);
+				const FName ObjectName = StaticFindObjectFast(nullptr, this, BaseName) ? MakeUniqueObjectName(this, UComfyWorkflow::StaticClass(), BaseName) : BaseName;
+				UComfyWorkflow* Loaded = NewObject<UComfyWorkflow>(this, ObjectName, RF_Transient);
+				if (Source.ApplyTo(*Loaded, Error))
 				{
-					BuiltInWorkflows.Add(Asset);
-					continue;
+					Workflow = Loaded;
+					Workflow->SourceFile = Folder / File;
+					if (Workflow->DisplayName.IsEmpty())
+					{
+						Workflow->DisplayName = FText::FromString(FName::NameToDisplayString(AssetName, false));
+					}
+				}
+				else
+				{
+					UE_LOG(LogComfy, Warning, TEXT("Invalid built-in workflow %s: %s"), *File, *Error);
+					if (!Workflow) continue;
 				}
 			}
-
-			FString Json;
-			FString Error;
-			if (!FFileHelper::LoadFileToString(Json, *(Folder / File)))
-			{
-				continue;
-			}
-			// Keep the file's name so agents can find a built-in by it; only a reload needs a unique one.
-			const FName BaseName(*FPaths::GetBaseFilename(File));
-			const FName ObjectName = StaticFindObjectFast(nullptr, this, BaseName) ? MakeUniqueObjectName(this, UComfyWorkflow::StaticClass(), BaseName) : BaseName;
-			UComfyWorkflow* Workflow = NewObject<UComfyWorkflow>(this, ObjectName, RF_Transient);
-			if (!Workflow->SetGraphFromJson(Json, true, Error))
-			{
-				UE_LOG(LogComfy, Warning, TEXT("Skipped built-in workflow %s: %s"), *File, *Error);
-				continue;
-			}
-			Workflow->SourceFile = Folder / File;
-			if (Workflow->DisplayName.IsEmpty())
-			{
-				Workflow->DisplayName = FText::FromString(FName::NameToDisplayString(FPaths::GetBaseFilename(File), false));
-			}
-			BuiltInWorkflows.Add(Workflow);
+			(Workflow->UiGraphJson.IsEmpty() ? BuiltInWorkflows : Templates).Add(Workflow);
 		}
+		BuiltInWorkflows.Append(Templates);
 	}
 	return TArray<UComfyWorkflow*>(BuiltInWorkflows);
 }
@@ -1501,10 +1666,11 @@ void UComfySubsystem::RefreshServerWorkflows(FName Backend)
 				}
 				const TSharedPtr<FJsonObject>* Prompt = nullptr;
 				const TSharedPtr<FJsonObject>* Manifest = nullptr;
-				if (File.IsOk() && File.Json.IsValid() && File.Json->TryGetObjectField(TEXT("prompt"), Prompt) && File.Json->TryGetObjectField(TEXT("manifest"), Manifest))
+				if (File.IsOk() && File.Json.IsValid() && File.Json->TryGetObjectField(TEXT("prompt"), Prompt))
 				{
 					const TSharedRef<FJsonObject> Bundle = MakeShared<FJsonObject>();
-					Bundle->SetObjectField(TEXT("comfy_unreal"), *Manifest);
+					for (auto Key : {TEXT("comfy_interface"), TEXT("manifest"), TEXT("comfy_unreal"), TEXT("linearData")})
+						if (File.Json->TryGetObjectField(Key, Manifest)) Bundle->SetObjectField(Key, *Manifest);
 					Bundle->SetObjectField(TEXT("prompt"), *Prompt);
 					const FName ObjectName = MakeUniqueObjectName(This, UComfyWorkflow::StaticClass(), FName(*(TEXT("server_") + Id)));
 					UComfyWorkflow* Workflow = NewObject<UComfyWorkflow>(This, ObjectName, RF_Transient);

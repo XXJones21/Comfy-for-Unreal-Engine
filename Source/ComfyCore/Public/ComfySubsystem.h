@@ -39,10 +39,13 @@ public:
 	virtual void Deinitialize() override;
 
 	/**
-	 * Run a workflow asset. Inputs are keyed by the names in the workflow's manifest; anything
-	 * left out keeps the value from the exported graph. File inputs take an absolute path on disk.
-	 * Backend picks a profile by name; None uses the active backend.
+	 * Run with a spending policy. A no-spend request needs a local backend with a current,
+	 * complete catalog and no partner nodes. Profile restrictions always apply.
 	 */
+	UFUNCTION(BlueprintCallable, Category = "Comfy", meta = (AutoCreateRefTerm = "Inputs"))
+	UComfyJob* RunWorkflowChecked(UComfyWorkflow* Workflow, const TMap<FString, FString>& Inputs, FName Backend, bool bAllowCreditSpend);
+
+	/** Run by name using the profile's spending policy. None selects the active backend. */
 	UFUNCTION(BlueprintCallable, Category = "Comfy", meta = (AutoCreateRefTerm = "Inputs"))
 	UComfyJob* RunWorkflow(UComfyWorkflow* Workflow, const TMap<FString, FString>& Inputs, UPARAM(meta = (ComfyBackend = "true")) FName Backend = NAME_None);
 
@@ -65,6 +68,10 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
 	UComfyJob* RunRouterModel(const FString& ModelId, const FString& RequestJson, UPARAM(meta = (ComfyBackend = "true")) FName Backend = NAME_None);
+
+	/** Bind typed values to a Router schema before a paid request. Requires explicit spend permission. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
+	UComfyJob* RunRouterModelFromSchema(const FString& SchemaJson, const FString& InputsJson, FName Backend, bool bAllowCreditSpend);
 
 	/** Fetch a Router model's OpenAPI document (its input and output schema). */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
@@ -211,6 +218,7 @@ private:
 	 * that answered, or the configured one and a reason when none did.
 	 */
 	void ResolveLocalProfile(const FComfyBackendProfile& Configured, bool bSearch, TFunction<void(const FComfyBackendProfile& Resolved, const FString& NotFound, EComfyDesktopInstall Desktop)> Done);
+	void BeginUploads(UComfyJob* Job);
 	void StartJob(UComfyJob* Job, const FComfyBackendProfile& Profile);
 	/** Status as shown: Comfy Cloud's gets the signed-in account. */
 	FComfyBackendStatus Decorate(const FComfyBackendStatus& Raw) const;

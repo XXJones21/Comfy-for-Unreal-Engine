@@ -1,9 +1,8 @@
 {
- "comfy_unreal": {
+ "comfy_interface": {
   "version": 1,
   "display_name": "Texture Restyle",
   "category": "Texture",
-  "group": "Starter",
   "description": "Changes an existing texture from an instruction, with FLUX.2 Klein 4B: weathering, a new material, a new color. Select a texture in the Content Browser, or drop an image file.",
   "inputs": [
    {
@@ -12,8 +11,12 @@
     "node_id": "30",
     "input": "image",
     "type": "File",
-    "source": "SelectedTextures",
-    "tooltip": "The texture to change"
+    "tooltip": "The texture to change",
+    "hints": {
+     "unreal": {
+      "source": "SelectedTextures"
+     }
+    }
    },
    {
     "name": "prompt",
@@ -21,8 +24,12 @@
     "node_id": "5",
     "input": "text",
     "type": "Text",
-    "source": "Prompt",
-    "tooltip": "What to change, for example: make it wet and covered in moss"
+    "tooltip": "What to change, for example: make it wet and covered in moss",
+    "hints": {
+     "unreal": {
+      "source": "Prompt"
+     }
+    }
    },
    {
     "name": "megapixels",
@@ -99,8 +106,13 @@
    {
     "name": "albedo",
     "node_id": "14",
-    "kind": "Texture",
-    "slot": "BaseColor"
+    "kind": "Image",
+    "hints": {
+     "unreal": {
+      "slot": "BaseColor"
+     }
+    },
+    "role": "base_color"
    }
   ],
   "presets": [
@@ -122,7 +134,12 @@
      "prompt": "make it old, rusty and stained"
     }
    }
-  ]
+  ],
+  "hints": {
+   "unreal": {
+    "group": "Starter"
+   }
+  }
  },
  "prompt": {
   "1": {

@@ -1,9 +1,8 @@
 {
- "comfy_unreal": {
+ "comfy_interface": {
   "version": 1,
   "display_name": "Seamless Texture",
   "category": "Texture",
-  "group": "Starter",
   "description": "A flat, evenly lit surface texture from a text prompt, with FLUX.2 Klein 4B. Use Create material to make it tile and get a PBR material.",
   "inputs": [
    {
@@ -12,8 +11,12 @@
     "node_id": "4",
     "input": "string_b",
     "type": "Text",
-    "source": "Prompt",
-    "tooltip": "What the surface looks like, for example: mossy cobblestone path"
+    "tooltip": "What the surface looks like, for example: mossy cobblestone path",
+    "hints": {
+     "unreal": {
+      "source": "Prompt"
+     }
+    }
    },
    {
     "name": "seed",
@@ -98,8 +101,13 @@
    {
     "name": "albedo",
     "node_id": "14",
-    "kind": "Texture",
-    "slot": "BaseColor"
+    "kind": "Image",
+    "hints": {
+     "unreal": {
+      "slot": "BaseColor"
+     }
+    },
+    "role": "base_color"
    }
   ],
   "presets": [
@@ -127,7 +135,12 @@
      "prompt": "worn sci-fi metal floor panels with bolts and scratches"
     }
    }
-  ]
+  ],
+  "hints": {
+   "unreal": {
+    "group": "Starter"
+   }
+  }
  },
  "prompt": {
   "1": {

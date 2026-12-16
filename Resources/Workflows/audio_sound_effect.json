@@ -1,9 +1,8 @@
 {
- "comfy_unreal": {
+ "comfy_interface": {
   "version": 1,
   "display_name": "Sound Effect",
   "category": "Sound",
-  "group": "Starter",
   "description": "A sound effect or ambience from a text prompt, up to 47 seconds, with Stable Audio Open 1.0. Imported as a Sound Wave.",
   "inputs": [
    {
@@ -12,8 +11,12 @@
     "node_id": "6",
     "input": "text",
     "type": "Text",
-    "source": "Prompt",
-    "tooltip": "For example: heavy wooden door creaking open in a stone hall, reverb"
+    "tooltip": "For example: heavy wooden door creaking open in a stone hall, reverb",
+    "hints": {
+     "unreal": {
+      "source": "Prompt"
+     }
+    }
    },
    {
     "name": "negative_prompt",
@@ -79,7 +82,7 @@
    {
     "name": "sound",
     "node_id": "19",
-    "kind": "Sound"
+    "kind": "Audio"
    }
   ],
   "presets": [
@@ -87,31 +90,36 @@
     "name": "Door",
     "values": {
      "prompt": "heavy wooden door creaking open in a stone hall, reverb",
-     "seconds": "6"
+     "seconds": 6.0
     }
    },
    {
     "name": "Footsteps",
     "values": {
      "prompt": "footsteps on gravel, slow walk, close microphone",
-     "seconds": "8"
+     "seconds": 8.0
     }
    },
    {
     "name": "Forest ambience",
     "values": {
      "prompt": "forest ambience, birds, light wind in the leaves",
-     "seconds": "20"
+     "seconds": 20.0
     }
    },
    {
     "name": "Sword hit",
     "values": {
      "prompt": "metal sword hitting a shield, single impact",
-     "seconds": "2"
+     "seconds": 2.0
     }
    }
-  ]
+  ],
+  "hints": {
+   "unreal": {
+    "group": "Starter"
+   }
+  }
  },
  "prompt": {
   "4": {

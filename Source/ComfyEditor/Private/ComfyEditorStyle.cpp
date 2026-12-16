@@ -30,7 +30,7 @@ namespace ComfyEditorStylePrivate
 	static constexpr float RadiusLg = 8.f;
 	static constexpr float RadiusXl = 12.f;
 
-	static FButtonStyle MakeButton(const FLinearColor& Normal, const FLinearColor& Hovered, const FLinearColor& Outline, float Radius)
+	static FButtonStyle MakeButton(const FLinearColor& Normal, const FLinearColor& Hovered, const FLinearColor& Outline, float Radius, FMargin ButtonPadding = FMargin(12, 6))
 	{
 		const FSlateRoundedBoxBrush NormalBrush(Normal, Radius, Outline, Outline.A > 0.f ? 1.f : 0.f);
 		const FSlateRoundedBoxBrush HoverBrush(Hovered, Radius, Outline, Outline.A > 0.f ? 1.f : 0.f);
@@ -45,8 +45,8 @@ namespace ComfyEditorStylePrivate
 			.SetHoveredForeground(FSlateColor(FComfyEditorStyle::FPalette::Text))
 			.SetPressedForeground(FSlateColor(FComfyEditorStyle::FPalette::Text))
 			.SetDisabledForeground(FSlateColor(FComfyEditorStyle::FPalette::TextMuted))
-			.SetNormalPadding(FMargin(12, 6))
-			.SetPressedPadding(FMargin(12, 6));
+			.SetNormalPadding(ButtonPadding)
+			.SetPressedPadding(ButtonPadding);
 	}
 }
 
@@ -95,6 +95,56 @@ void FComfyEditorStyle::Register()
 	StyleSet->Set("Comfy.Banner", new FSlateRoundedBoxBrush(FPalette::Card, RadiusLg, FPalette::Border, 1.f));
 	StyleSet->Set("Comfy.Banner.Error", new FSlateRoundedBoxBrush(FLinearColor::LerpUsingHSV(FPalette::Card, FPalette::Danger, 0.12f), RadiusLg, FPalette::Danger.CopyWithNewOpacity(0.6f), 1.f));
 
+	// The landing page uses neutral surfaces and white actions like the Comfy web app.
+	const FLinearColor Ink(FColor(11, 11, 12)), Rail(FColor(22, 22, 23)), Raised(FColor(32, 32, 34));
+	const FLinearColor Paper(FColor(240, 240, 242)), Active(FColor(46, 46, 48));
+	StyleSet->Set("Comfy.Home.Black", new FSlateColorBrush(FLinearColor(FColor(5, 5, 6))));
+	StyleSet->Set("Comfy.Home.Body", new FSlateRoundedBoxBrush(Ink, RadiusXl));
+	StyleSet->Set("Comfy.Home.Rail", new FSlateRoundedBoxBrush(Rail, RadiusXl));
+	StyleSet->Set("Comfy.Home.Surface", new FSlateRoundedBoxBrush(Raised, RadiusXl));
+	StyleSet->Set("Comfy.Home.Tag", new FSlateRoundedBoxBrush(FLinearColor(0.014f, 0.014f, 0.016f, 0.74f), 5.f));
+	StyleSet->Set("Comfy.Home.Selected", new FSlateRoundedBoxBrush(Active, RadiusLg));
+	StyleSet->Set("Comfy.Home.Action", MakeButton(Paper, FLinearColor::White, FLinearColor::Transparent, RadiusLg, FMargin(0)));
+	StyleSet->Set("Comfy.Home.Nav", MakeButton(FLinearColor::Transparent, Active, FLinearColor::Transparent, RadiusLg, FMargin(0)));
+	StyleSet->Set("Comfy.Home.Tile", MakeButton(Raised, Active, FLinearColor::Transparent, RadiusXl, FMargin(0)));
+	StyleSet->Set("Comfy.Home.Cover", MakeButton(FLinearColor::Transparent, Paper, FLinearColor::Transparent, RadiusXl + 2, FMargin(0)));
+	StyleSet->Set("Comfy.Home.Title", FTextBlockStyle(Normal).SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 19)));
+	StyleSet->Set("Comfy.Home.Label", FTextBlockStyle(Normal).SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 9)).SetColorAndOpacity(FLinearColor(FColor(155,155,160))));
+	StyleSet->Set("Comfy.Home.NavText", FTextBlockStyle(Normal).SetFont(FCoreStyle::GetDefaultFontStyle("Regular", 11)));
+	StyleSet->Set("Comfy.Home.Badge", FTextBlockStyle(Normal).SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 8)));
+
+	for (const TCHAR* Icon : { TEXT("Home"), TEXT("Templates"), TEXT("Workflows"), TEXT("Recents"), TEXT("Assets"),
+		TEXT("Plus"), TEXT("Arrow"), TEXT("Graph"), TEXT("Desktop"), TEXT("Settings"), TEXT("Cloud"), TEXT("Collapse"),
+		TEXT("Expand"), TEXT("Image"), TEXT("Mesh"), TEXT("Sound"), TEXT("Music"), TEXT("Upscale"),
+		TEXT("Credits"), TEXT("Login"), TEXT("Logout"), TEXT("Switch"), TEXT("Check"), TEXT("More"), TEXT("User") })
+	{
+		StyleSet->Set(FName(*(FString(TEXT("Comfy.Icon.")) + Icon)), new FSlateVectorImageBrush(
+			StyleSet->RootToContentDir(FString(TEXT("Studio/")) + Icon, TEXT(".svg")), FVector2D(20,20)));
+	}
+
+	// One texture for all six covers. Inset the UV rectangles to avoid bleeding from adjacent cells.
+	const FName Atlas(*StyleSet->RootToContentDir(TEXT("WorkflowCovers"), TEXT(".png")));
+	int32 Index = 0;
+	for (const TCHAR* Key : { TEXT("texture_seamless"), TEXT("texture_restyle"), TEXT("texture_upscale"),
+		TEXT("mesh_image_to_mesh"), TEXT("audio_music"), TEXT("audio_sound_effect") })
+	{
+		auto* Brush = new FSlateImageBrush(Atlas, FVector2D(180,225));
+		Brush->DrawAs = ESlateBrushDrawType::RoundedBox;
+		Brush->OutlineSettings = FSlateBrushOutlineSettings(RadiusXl);
+		const FVector2d Origin((Index % 3) / 3.0, (Index / 3) / 2.0);
+		const FVector2d Inset(.0025, .0025);
+		Brush->SetUVRegion(FBox2d(Origin + Inset, Origin + FVector2d(1.0 / 3.0, 0.5) - Inset));
+		StyleSet->Set(FName(*(FString(TEXT("Comfy.Cover.")) + Key)), Brush);
+		++Index;
+	}
+
+	for (const TCHAR* Key : { TEXT("image_tatami_t2mat"), TEXT("image_tatami_i2mat") })
+	{
+		auto* Preview = new FSlateImageBrush(StyleSet->RootToContentDir(FString(TEXT("Tatami/")) + Key, TEXT(".png")), FVector2D(180,180));
+		Preview->DrawAs = ESlateBrushDrawType::RoundedBox;
+		Preview->OutlineSettings = FSlateBrushOutlineSettings(RadiusXl);
+		StyleSet->Set(FName(*(FString(TEXT("Comfy.Tatami.")) + Key)), Preview);
+	}
 	FSlateStyleRegistry::RegisterSlateStyle(*StyleSet);
 }
 

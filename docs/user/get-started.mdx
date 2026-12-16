@@ -13,7 +13,7 @@ Comfy for Unreal is an Unreal Engine plugin that runs ComfyUI Workflows from ins
 
 | Requirement | Details |
 | --- | --- |
-| Unreal Engine | 5.8 |
+| Unreal Engine | 5.9 |
 | Operating system | Windows. The alpha package is built for Win64 only. |
 | A place to run Workflows | A Comfy account for Comfy Cloud, or Comfy Desktop with a local ComfyUI, or another ComfyUI on your computer or network. |
 
@@ -25,7 +25,7 @@ The **Graph** view and the Comfy Cloud sign-in use Unreal's embedded web browser
 
 <Steps>
   <Step title="Download the plugin zip">
-    Download the Comfy for Unreal alpha zip for Unreal Engine 5.8 (Win64).
+    Download the Comfy for Unreal alpha zip for Unreal Engine 5.9 (Win64).
 
     {/* PLACEHOLDER: distribution link not decided. Replace this line with the download link. */}
     **Download link:** `TBD`
@@ -38,7 +38,7 @@ The **Graph** view and the Comfy Cloud sign-in use Unreal's embedded web browser
     ```
   </Step>
   <Step title="Enable the plugin">
-    Open the project in Unreal Editor 5.8. Select **Edit > Plugins**, search for **Comfy for Unreal**, and make sure it's enabled.
+    Open the project in Unreal Editor 5.9. Select **Edit > Plugins**, search for **Comfy for Unreal**, and make sure it's enabled.
   </Step>
   <Step title="Restart the editor">
     Save your work, then restart Unreal Editor.
@@ -61,11 +61,11 @@ Comfy Studio has two views. Switch between them with **Run** and **Graph** at th
 | **Run** | Run a Workflow and bring the results into the project. |
 | **Graph** | Edit graphs in ComfyUI on the active backend, and send them to Unreal. |
 
-The status line across the top of the tab stays visible in both views:
+The status line stays visible in both views. On Home, the backend picker and **Settings** are at the bottom of the sidebar. They move to the status line in Graph and the workflow form.
 
 | Item | What it does |
 | --- | --- |
-| Backend picker | Selects where Workflows run. The default list is **Desktop**, **Comfy Cloud** and **Comfy Router**. Your choice is saved for you, not for the project. |
+| Backend picker | Selects where Workflows run. The default list is **Desktop**, **Comfy Cloud** and **Comfy Router**. Your choice is saved in your editor preferences. |
 | Status dot and summary | Green when connected, red when not connected, and another color while Studio connects or waits for a Comfy Cloud sign-in. Hover the summary to see the full line and the backend's own message. |
 | **N running** | The number of runs in progress. It appears only while something runs. |
 | **Check** or **Retry** | Checks that the backend answers and accepts your key. |
@@ -80,14 +80,17 @@ This page covers **Desktop** and **Comfy Cloud**. **Comfy Router** runs single m
 
 ## Connect a backend
 
-Select a backend in the status line, then follow the tab that matches it. You're connected when the status line reads **Connected**.
+Select a backend above **Settings** in the Home sidebar, then follow the tab that matches it. You're connected when the status line reads **Connected**.
 
 <Tabs>
   <Tab title="Comfy Cloud with sign-in">
-    1. In the backend picker, select **Comfy Cloud**.
-    2. If no Comfy API Key is set, the **Run** view shows a **Sign in to Comfy Cloud** card. Click **Sign in**.
-    3. Comfy Studio switches to the **Graph** view, which loads Comfy Cloud. Sign in with your Comfy account. Google and GitHub sign-ins open in a separate window.
-    4. Click **Run** in the status line to go back to the **Run** view.
+    1. On Home, click **Log in** at the bottom of the sidebar. When the sidebar is collapsed, use the arrow entering a door.
+    2. Sign in to Comfy Cloud in the embedded browser. Google and GitHub sign-ins may open a separate window.
+    3. Choose **Back to Studio**. Signing in leaves the current backend selected. Select **Comfy Cloud** above **Settings** to run there.
+
+    Click **Credits** to refresh your balance. Open the workspace menu below it to switch workspaces or **Log out**. A check marks the current workspace. Save any Cloud graph edits before switching because Cloud reloads the page. Wait for Cloud jobs to finish before changing workspaces or logging out.
+
+    If a control is unavailable, choose **Open Comfy Cloud** to manage the account there. Workspace changes apply to the embedded Cloud session. A configured API key retains its own access after you switch or log out.
 
     The status line reads **Connected** followed by **Signed in as** your account name, the free runs you have left, and your Comfy Credits. Runs on Comfy Cloud spend free runs or Comfy Credits, and the status line updates after each run.
 
@@ -142,14 +145,14 @@ Select a backend in the status line, then follow the tab that matches it. You're
       Project Settings are saved in the project's `Config/DefaultGame.ini`, so a changed URL reaches everyone who shares the project through source control. Comfy API Keys are never saved there.
     </Note>
 
-    If a local Workflow uses Partner Nodes, Comfy Studio sends your Comfy API Key with the run so those Nodes can work. Set the key as described in the **Comfy Cloud with a Comfy API Key** tab.
+    For a local Workflow with Partner Nodes, connect to a trusted server at a fixed URL. Enable **Send Partner Node Key** on that profile and name a dedicated environment variable containing the key. Local discovery turns off for that profile.
   </Tab>
 </Tabs>
 
 ## Run a Workflow
 
 1. Click **Run** in the status line.
-2. Choose a Workflow. Click a card under **What do you want to make?**, or open the **Choose a workflow** picker at the top of the left column.
+2. Choose a starter under **Templates**, or open **Workflows** for your project and server workflows. You can also search from **Home**. Use **Back to home** to return from the input form, or **Recents** to reopen an earlier run.
 3. Fill in the input cards in the left column.
 4. Check the options in the **IN UNREAL** card.
 5. Set **Batch** to the number of runs you want.
@@ -159,6 +162,16 @@ Select a backend in the status line, then follow the tab that matches it. You're
 {/* <Frame>
   <img src="/images/comfy-unreal/run-view.png" alt="Run view with a Workflow chosen: the picker, input cards, the IN UNREAL card, Batch and Run" />
 </Frame> */}
+
+### Create a PBR material with Comfy Tatami
+
+The two featured cards on **Home** have separate actions for the native form and the original graph. **Open in Graph** opens a new tab on Desktop or Cloud. To generate and import through Unreal, choose **Open in Run**.
+
+1. Select **Image to Material** for a top-down image or a texture selected in the Content Browser. Select **Text to Material** for a prompt and seed.
+2. Expand **Models** to review the selected backend's files. The image workflow needs 12 files. The text workflow uses those same files plus three MiniMax H3 weights. Use **Check** after installing files.
+3. Pick a Content Browser destination and keep **Create a PBR material from all five maps** checked. Turn off **Import results when they finish** if you want to inspect the results before importing.
+4. Choose **Run**. Use the map tabs to review base color, normal, roughness, ambient occlusion and height. The text workflow also produces a source texture.
+5. Use **Import** if you chose manual import, then **Show in Content Browser**. The new material instance has adjustable **Tiling** and **HeightRatio**. Height uses 16-bit data for parallax. **Replace on selection** applies the instance to selected meshes, and **Revert** restores their previous materials.
 
 ### Choose a Workflow
 
@@ -289,7 +302,7 @@ The Content Browser refuses a regular ComfyUI save (the canvas format) and asks 
 
 Comfy Studio builds the input cards in this order of preference:
 
-1. The `comfy_unreal` manifest stored in the Workflow.
+1. The `comfy_interface` manifest or a migrated Unreal workflow.
 2. The inputs chosen in ComfyUI's App Mode, when the Workflow has them.
 3. Detection of common inputs, such as prompts, seeds, sizes, steps, model names, and load and save Nodes.
 
@@ -320,13 +333,13 @@ For a complete example, see [Tutorial: generate a texture when the player steps 
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="The Run view shows &quot;Connect Comfy&quot;">
-    Comfy Studio found no ComfyUI for the **Desktop** backend. The card says why, based on what Comfy Desktop has installed, and the line under it lists the addresses it tried:
+  <Accordion title="The Run view shows &quot;Desktop is offline&quot;">
+    Comfy Studio found no ComfyUI for the **Desktop** backend. The card says why, based on what Comfy Desktop has installed, and its tooltip lists the addresses it tried.
 
     | Card text starts with | What to do |
     | --- | --- |
     | **Comfy Desktop is installed, but it only has Comfy Cloud.** | Add a local ComfyUI in Comfy Desktop, or click **Use Comfy Cloud**. |
-    | **Comfy Desktop has a local ComfyUI, but it isn't running.** | Start it in Comfy Desktop, then click **Retry** in the status line. |
+    | **Start ComfyUI in Comfy Desktop, then choose Retry.** | Start it in Comfy Desktop, then click **Retry** in the status line. |
     | **Run workflows on your own GPU with Comfy Desktop, or on Comfy Cloud from any computer.** | Comfy Studio didn't find Comfy Desktop. Click **Get Comfy Desktop**, or **Use Comfy Cloud**. |
 
     If your ComfyUI runs on another address, click **Connect to a URL...** and change the **Desktop** backend's URL in **Project Settings > Plugins > Comfy**.

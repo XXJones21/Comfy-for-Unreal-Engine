@@ -9,6 +9,7 @@
 
 class UComfyWorkflow;
 class IComfyBackend;
+class FJsonObject;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FComfyJobEvent, UComfyJob*, Job);
 DECLARE_MULTICAST_DELEGATE_OneParam(FComfyJobNativeEvent, UComfyJob*);
@@ -39,6 +40,26 @@ public:
 
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
 	TObjectPtr<UComfyWorkflow> Workflow;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UComfyWorkflow> SourceWorkflow;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	FString ProjectId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	FString GraphSha256;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	FString IdempotencyKey;
+
+	bool bAllowCreditSpend = true;
+	TSharedPtr<FJsonObject> UsedInputs;
+
+	UFUNCTION(BlueprintPure, Category = "Comfy|Job")
+	FString GetProvenanceJson() const;
+
+	void RecordGraph(const TSharedPtr<FJsonObject>& Graph);
 
 	/** Router model id, for Router jobs. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")

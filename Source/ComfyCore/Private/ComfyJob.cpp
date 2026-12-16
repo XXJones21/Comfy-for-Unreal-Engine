@@ -1,6 +1,8 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfyJob.h"
+#include "ComfyJson.h"
+#include "Backends/ComfyHttp.h"
 #include "ComfyCoreModule.h"
 #include "ComfyWorkflow.h"
 #include "Backends/ComfyBackend.h"
@@ -12,6 +14,29 @@
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
+
+void UComfyJob::RecordGraph(const TSharedPtr<FJsonObject>& Graph)
+{
+	GraphSha256 = ComfyJson::Digest(Graph);
+}
+
+FString UComfyJob::GetProvenanceJson() const
+{
+	if (!ComfyJson::IsDigest(GraphSha256)) return {};
+	auto Record = MakeShared<FJsonObject>();
+	Record->SetNumberField(TEXT("provenance_version"), 1);
+	Record->SetStringField(TEXT("job_id"), RemoteId.IsEmpty() ? JobId : RemoteId);
+	auto Profile = MakeShared<FJsonObject>();
+	Profile->SetStringField(TEXT("name"), Backend.ToString());
+	Profile->SetStringField(TEXT("kind"), StaticEnum<EComfyBackendKind>()->GetNameStringByValue(int64(BackendKind)).ToLower());
+	if (!ProjectId.IsEmpty()) Profile->SetStringField(TEXT("project_id"), ProjectId);
+	Record->SetObjectField(TEXT("backend"), Profile);
+	Record->SetStringField(TEXT("graph_sha256"), GraphSha256);
+	Record->SetObjectField(TEXT("inputs"), UsedInputs ? UsedInputs.ToSharedRef() : MakeShared<FJsonObject>());
+	Record->SetStringField(TEXT("sdk_version"), TEXT("comfy-unreal/0.2.0"));
+	Record->SetStringField(TEXT("created_at"), CreatedAt.ToIso8601());
+	return ComfyHttp::JsonToString(Record);
+}
 
 void UComfyJob::Cancel()
 {
@@ -27,6 +52,7 @@ void UComfyJob::Cancel()
 	{
 		CancelHandler();
 	}
+	FinishedAt = FDateTime::UtcNow();
 	ErrorMessage = TEXT("Canceled.");
 	SetState(EComfyJobState::Canceled);
 	OnFailed.Broadcast(this);
@@ -35,9 +61,15 @@ void UComfyJob::Cancel()
 
 bool UComfyJob::GetOutput(const FString& Name, FComfyOutputFile& OutFile) const
 {
+	// A name wins even if another node happens to have that id.
+	if (auto* Named = Outputs.FindByPredicate([&Name](const FComfyOutputFile& F) { return F.Name == Name; }))
+	{
+		OutFile = *Named;
+		return true;
+	}
 	for (const FComfyOutputFile& File : Outputs)
 	{
-		if (File.Name == Name || File.NodeId == Name)
+		if (!Name.IsEmpty() && File.NodeId == Name)
 		{
 			OutFile = File;
 			return true;
@@ -115,6 +147,10 @@ FString UComfyJob::ToJson() const
 	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetStringField(TEXT("job_id"), JobId);
 	Root->SetStringField(TEXT("remote_id"), RemoteId);
+	if (!ProjectId.IsEmpty()) Root->SetStringField(TEXT("project_id"), ProjectId);
+	if (!IdempotencyKey.IsEmpty()) Root->SetStringField(TEXT("idempotency_key"), IdempotencyKey);
+	TSharedPtr<FJsonObject> Provenance;
+	if (!GraphSha256.IsEmpty() && ComfyJson::Parse(GetProvenanceJson(), Provenance)) Root->SetObjectField(TEXT("provenance"), Provenance);
 	Root->SetStringField(TEXT("title"), Title);
 	Root->SetStringField(TEXT("backend"), Backend.ToString());
 	Root->SetStringField(TEXT("state"), ComfyTypes::StateToString(State));
@@ -138,6 +174,7 @@ FString UComfyJob::ToJson() const
 		const TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
 		Item->SetStringField(TEXT("name"), File.Name);
 		Item->SetStringField(TEXT("node_id"), File.NodeId);
+		if (!File.Role.IsEmpty()) Item->SetStringField(TEXT("role"), File.Role);
 		Item->SetStringField(TEXT("file"), File.LocalPath);
 		Item->SetStringField(TEXT("kind"), StaticEnum<EComfyOutputKind>()->GetNameStringByValue((int64)File.Kind));
 		OutputValues.Add(MakeShared<FJsonValueObject>(Item));
@@ -186,6 +223,10 @@ void UComfyJob::SaveRecord() const
 	Root->SetNumberField(TEXT("version"), 1);
 	Root->SetStringField(TEXT("job_id"), JobId);
 	Root->SetStringField(TEXT("remote_id"), RemoteId);
+	if (!ProjectId.IsEmpty()) Root->SetStringField(TEXT("project_id"), ProjectId);
+	if (!IdempotencyKey.IsEmpty()) Root->SetStringField(TEXT("idempotency_key"), IdempotencyKey);
+	TSharedPtr<FJsonObject> Provenance;
+	if (!GraphSha256.IsEmpty() && ComfyJson::Parse(GetProvenanceJson(), Provenance)) Root->SetObjectField(TEXT("provenance"), Provenance);
 	Root->SetStringField(TEXT("title"), Title);
 	Root->SetStringField(TEXT("backend"), Backend.ToString());
 	Root->SetStringField(TEXT("backend_kind"), EnumName(BackendKind));
@@ -198,7 +239,7 @@ void UComfyJob::SaveRecord() const
 	const TSharedRef<FJsonObject> WorkflowJson = MakeShared<FJsonObject>();
 	if (Workflow)
 	{
-		WorkflowJson->SetStringField(TEXT("path"), Workflow->HasAnyFlags(RF_Transient) ? FString() : Workflow->GetPathName());
+		WorkflowJson->SetStringField(TEXT("path"), SourceWorkflow && !SourceWorkflow->HasAnyFlags(RF_Transient) ? SourceWorkflow->GetPathName() : WorkflowPath);
 		WorkflowJson->SetStringField(TEXT("source"), Workflow->SourceFile);
 		WorkflowJson->SetStringField(TEXT("name"), Workflow->GetDisplayNameString());
 	}
@@ -223,6 +264,7 @@ void UComfyJob::SaveRecord() const
 		const TSharedRef<FJsonObject> Item = MakeShared<FJsonObject>();
 		Item->SetStringField(TEXT("name"), File.Name);
 		Item->SetStringField(TEXT("node_id"), File.NodeId);
+		if (!File.Role.IsEmpty()) Item->SetStringField(TEXT("role"), File.Role);
 		// Relative to the job folder, so the history moves with the project.
 		Item->SetStringField(TEXT("file"), File.FileName);
 		Item->SetStringField(TEXT("kind"), EnumName(File.Kind));
@@ -251,9 +293,20 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 
 	FString Text;
 	TSharedPtr<FJsonObject> Root;
-	if (FFileHelper::LoadFileToString(Text, *(Directory / RecordFileName)) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) && Root.IsValid())
+	if (FFileHelper::LoadFileToString(Text, *(Directory / RecordFileName)) && ComfyJson::Parse(Text, Root) && Root.IsValid())
 	{
 		Root->TryGetStringField(TEXT("remote_id"), Job->RemoteId);
+		Root->TryGetStringField(TEXT("project_id"), Job->ProjectId);
+		Root->TryGetStringField(TEXT("idempotency_key"), Job->IdempotencyKey);
+		const TSharedPtr<FJsonObject>* Record = nullptr;
+		const TSharedPtr<FJsonObject>* Used = nullptr;
+		FString Digest;
+		if (Root->TryGetObjectField(TEXT("provenance"), Record)
+			&& (*Record)->TryGetStringField(TEXT("graph_sha256"), Digest) && ComfyJson::IsDigest(Digest))
+		{
+			Job->GraphSha256 = Digest;
+			if ((*Record)->TryGetObjectField(TEXT("inputs"), Used)) Job->UsedInputs = *Used;
+		}
 		Root->TryGetStringField(TEXT("title"), Job->Title);
 		Root->TryGetStringField(TEXT("model_id"), Job->ModelId);
 		Root->TryGetStringField(TEXT("error"), Job->ErrorMessage);
@@ -303,7 +356,13 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 				FComfyOutputFile& File = Job->Outputs.AddDefaulted_GetRef();
 				Object->TryGetStringField(TEXT("name"), File.Name);
 				Object->TryGetStringField(TEXT("node_id"), File.NodeId);
+				Object->TryGetStringField(TEXT("role"), File.Role);
 				Object->TryGetStringField(TEXT("file"), File.FileName);
+				if (File.FileName.IsEmpty() || File.FileName != ComfyBackendShared::SafeFileName(File.FileName))
+				{
+					Job->Outputs.Pop();
+					continue;
+				}
 				File.Kind = Object->TryGetStringField(TEXT("kind"), Value) ? EnumValue(Value, EComfyOutputKind::File) : ComfyTypes::KindFromFileName(File.FileName);
 				File.ImportRule = Object->TryGetStringField(TEXT("import_rule"), Value) ? EnumValue(Value, EComfyImportRule::Auto) : EComfyImportRule::Auto;
 				File.LocalPath = Directory / File.FileName;

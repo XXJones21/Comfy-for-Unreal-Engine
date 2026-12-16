@@ -4,7 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "ToolsetRegistry/ToolsetDefinition.h"
-#include "ToolsetRegistry/ToolCallAsyncResultString.h"
+#include "AsyncFunctionResult/AsyncFunctionResultString.h"
 #include "ComfyToolset.generated.h"
 
 /**
@@ -34,7 +34,7 @@ public:
 	 * @return JSON: {name, reachable, summary}
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UToolCallAsyncResultString* CheckBackend(const FString& Backend);
+	static UAsyncFunctionResultString* CheckBackend(const FString& Backend);
 
 	/**
 	 * Make a backend the active one for later runs. Saved to the user's editor settings.
@@ -77,7 +77,7 @@ public:
 	 * @return JSON of the job.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UToolCallAsyncResultString* WaitForJob(const FString& JobId, int32 TimeoutSeconds);
+	static UAsyncFunctionResultString* WaitForJob(const FString& JobId, int32 TimeoutSeconds);
 
 	/**
 	 * Get a job's current state, progress, outputs and error.
@@ -134,7 +134,7 @@ public:
 	 * @return JSON: {job, material, base_color, normal, assigned_components}
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UToolCallAsyncResultString* GenerateMaterial(const FString& Prompt, const FString& Workflow, bool bAssignToSelection, bool bAllowCreditSpend);
+	static UAsyncFunctionResultString* GenerateMaterial(const FString& Prompt, const FString& Workflow, bool bAssignToSelection, bool bAllowCreditSpend);
 
 	/**
 	 * Import a ComfyUI workflow exported with Export (API) as a workflow asset, so it can be run.
@@ -151,7 +151,7 @@ public:
 	 * @return The Router's JSON listing.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UToolCallAsyncResultString* ListRouterModels(const FString& Cursor);
+	static UAsyncFunctionResultString* ListRouterModels(const FString& Cursor);
 
 	/**
 	 * Get a Comfy Router model's OpenAPI document, which defines its request body.
@@ -159,7 +159,7 @@ public:
 	 * @return The model's OpenAPI JSON.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UToolCallAsyncResultString* DescribeRouterModel(const FString& ModelId);
+	static UAsyncFunctionResultString* DescribeRouterModel(const FString& ModelId);
 
 	/**
 	 * Call a Comfy Router model with its native request body. Media in the result are downloaded

@@ -1,9 +1,8 @@
 {
- "comfy_unreal": {
+ "comfy_interface": {
   "version": 1,
   "display_name": "Music Track",
   "category": "Music",
-  "group": "Starter",
   "description": "A music track from a style description, with ACE-Step 1.5. Instrumental by default; add lyrics to get vocals. Imported as a Sound Wave.",
   "inputs": [
    {
@@ -12,8 +11,12 @@
     "node_id": "51",
     "input": "tags",
     "type": "Text",
-    "source": "Prompt",
-    "tooltip": "Genre, mood and instruments, for example: tense stealth music, low strings, soft percussion"
+    "tooltip": "Genre, mood and instruments, for example: tense stealth music, low strings, soft percussion",
+    "hints": {
+     "unreal": {
+      "source": "Prompt"
+     }
+    }
    },
    {
     "name": "lyrics",
@@ -111,7 +114,7 @@
    {
     "name": "music",
     "node_id": "57",
-    "kind": "Music"
+    "kind": "Audio"
    }
   ],
   "presets": [
@@ -119,7 +122,7 @@
     "name": "Exploration",
     "values": {
      "tags": "orchestral fantasy exploration theme, strings, french horn, harp, calm, cinematic",
-     "bpm": "90",
+     "bpm": 90,
      "keyscale": "D minor"
     }
    },
@@ -127,7 +130,7 @@
     "name": "Combat",
     "values": {
      "tags": "intense battle music, taiko drums, brass stabs, fast strings, epic",
-     "bpm": "140",
+     "bpm": 140,
      "keyscale": "C minor"
     }
    },
@@ -135,11 +138,16 @@
     "name": "Menu",
     "values": {
      "tags": "ambient synth menu music, soft pads, slow arpeggio, relaxed",
-     "bpm": "80",
+     "bpm": 80,
      "keyscale": "A minor"
     }
    }
-  ]
+  ],
+  "hints": {
+   "unreal": {
+    "group": "Starter"
+   }
+  }
  },
  "prompt": {
   "50": {

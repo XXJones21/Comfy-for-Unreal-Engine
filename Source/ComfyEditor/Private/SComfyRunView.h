@@ -9,6 +9,8 @@
 
 class SHorizontalBox;
 class SVerticalBox;
+class SScrollBox;
+class SSearchBox;
 class SWidgetSwitcher;
 class UComfyJob;
 class UComfyWorkflow;
@@ -20,6 +22,7 @@ class UTexture2D;
 struct FSlateBrush;
 
 DECLARE_DELEGATE_OneParam(FOnComfyOpenInGraph, const UComfyWorkflow*);
+DECLARE_DELEGATE_OneParam(FOnComfyOpenTemplate, const FString&);
 
 /**
  * Comfy Studio's Run view, laid out like ComfyUI's App mode: a workflow picker, input cards and a Run
@@ -29,7 +32,9 @@ class SComfyRunView : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(SComfyRunView) {}
+		SLATE_ARGUMENT(TSharedPtr<struct FComfyStudioAccount>, Account)
 		SLATE_EVENT(FOnComfyOpenInGraph, OnOpenInGraph)
+		SLATE_EVENT(FOnComfyOpenTemplate, OnOpenTemplate)
 		/** Show the Graph view, where Comfy Cloud's sign-in lives. */
 		SLATE_EVENT(FSimpleDelegate, OnShowGraph)
 		/** Check the active backend again. */
@@ -40,6 +45,7 @@ public:
 	virtual ~SComfyRunView() override;
 
 	void RefreshWorkflows();
+	bool IsHome() const;
 	void HandleBackendStatus(const FComfyBackendStatus& Status);
 	UComfyWorkflow* GetSelectedWorkflow() const { return SelectedWorkflow.Get(); }
 
@@ -67,14 +73,40 @@ private:
 	FReply OnRun();
 
 	// Main area
-	void RebuildEmptyState();
+	enum class EHomePage : uint8 { Home, Templates, Workflows, Recents };
+	TSharedRef<SWidget> BuildHome();
+	TSharedRef<SWidget> BuildBackendSelector();
+	TSharedRef<SWidget> BuildBackendMenu();
+	TSharedRef<SWidget> BuildAccountFooter();
+	TSharedRef<SWidget> BuildAccountMenu();
+	TSharedPtr<FComfyStudioAccount> Account;
+	TSharedRef<SWidget> BuildSidebar();
+	TSharedRef<SWidget> WorkflowCover(UComfyWorkflow* Workflow);
+	bool AddMaterialTemplates();
+	static FString TatamiId(const UComfyWorkflow* Workflow);
+	bool IsTatamiForm() const;
+	TSharedRef<SWidget> RunShortcut(UComfyJob* Job);
+	void ShowHome(EHomePage Page);
+	void RebuildHome();
+	virtual void Tick(const FGeometry& Geometry, const double CurrentTime, const float DeltaTime) override;
+
+	EHomePage HomePage = EHomePage::Home;
+	bool bSidebarCollapsed = false;
+	bool bNarrow = false;
+	int32 HomeColumns = 6;
+	float CoverHeight = 220.f;
+	FString HomeQuery;
+	TSharedPtr<SSearchBox> HomeSearch;
+	TSharedPtr<SScrollBox> HomeScroll;
 	/** Shown above the library while the active backend isn't connected: what's wrong and what to do. */
 	TSharedPtr<SWidget> MakeWelcomeCard() const;
 	TSharedRef<SWidget> BuildGallery();
 	void RebuildStrip();
 	TSharedRef<SWidget> MakeJobTile(UComfyJob* Job);
 	void SelectJob(UComfyJob* Job);
-	const FSlateBrush* GetJobBrush(const UComfyJob* Job);
+	const FSlateBrush* GetJobBrush(const UComfyJob* Job, const FString& MapName = FString());
+	TSharedRef<SWidget> BuildMapPicker();
+	FString SelectedMap;
 	FText GetPreviewText() const;
 	/** "Play", "Stop" or "Open" for a finished sound or mesh result; empty otherwise. */
 	FText GetPreviewAction() const;
@@ -96,6 +128,7 @@ private:
 	static FString OriginOf(const UComfyWorkflow* Workflow);
 
 	FOnComfyOpenInGraph OnOpenInGraph;
+	FOnComfyOpenTemplate OnOpenTemplate;
 	FSimpleDelegate OnShowGraph;
 	FSimpleDelegate OnCheckBackend;
 
@@ -105,6 +138,8 @@ private:
 	FString WelcomeKey;
 	/** The option lists the form was last built with. */
 	FString FormOptionsSignature;
+	/** Recomputed when model lists change. A user choice can only select an available model. */
+	TSet<FString> MissingModelNames;
 
 	TArray<TWeakObjectPtr<UComfyWorkflow>> Workflows;
 	TWeakObjectPtr<UComfyWorkflow> SelectedWorkflow;
@@ -122,7 +157,7 @@ private:
 
 	TSharedPtr<SVerticalBox> FormBox;
 	TSharedPtr<SWidgetSwitcher> MainSwitcher;
-	TSharedPtr<SVerticalBox> EmptyStateBox;
+	TSharedPtr<SVerticalBox> HomeSections;
 	TSharedPtr<SHorizontalBox> Strip;
 
 	TWeakObjectPtr<UComfyJob> SelectedJob;

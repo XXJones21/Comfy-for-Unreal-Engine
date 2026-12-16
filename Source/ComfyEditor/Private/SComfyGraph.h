@@ -23,7 +23,9 @@ class FComfyGraphPageChannel;
 class SComfyGraph : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SComfyGraph) {}
+	SLATE_BEGIN_ARGS(SComfyGraph) : _ShowGraphTools(true) {}
+		SLATE_ATTRIBUTE(bool, ShowGraphTools)
+		SLATE_ARGUMENT(TSharedPtr<struct FComfyStudioAccount>, Account)
 		/** The workflow selected in the Run view, for "Open in Graph". */
 		SLATE_ATTRIBUTE(UComfyWorkflow*, SelectedWorkflow)
 		/** Called after "Send to Unreal" saved a workflow asset. */
@@ -35,9 +37,13 @@ public:
 
 	/** Load the active backend's frontend, creating the browser on first use or when the backend changed. */
 	void Activate();
+	void AccountAction(const FString& Target);
 
 	/** Load a workflow into the ComfyUI canvas: its canvas save when it has one, else its API graph. */
 	void OpenWorkflow(const UComfyWorkflow* Workflow);
+
+	/** Open a packaged editor template in its own temporary ComfyUI tab. */
+	void OpenTemplate(const FString& TemplateId);
 
 private:
 	FString GetFrontendUrl(FText& OutWhyNot) const;
@@ -69,11 +75,14 @@ private:
 	bool bPageLoading = false;
 	/** A workflow asked for before the page finished loading; opened once it has. */
 	TWeakObjectPtr<const UComfyWorkflow> PendingWorkflow;
+	bool bOpeningTemplate = false;
 	TStrongObjectPtr<UComfyGraphBridge> Bridge;
 	/** Lets Comfy Core run calls in this page: Comfy Cloud jobs without an API key. */
 	TSharedPtr<FComfyGraphPageChannel> Channel;
 	FString BridgeScript;
 	FDelegateHandle RefreshAccountHandle;
+	TSharedPtr<FComfyStudioAccount> Controls;
+	uint32 ActionSerial = 0;
 
 	FText Message;
 	bool bMessageIsError = false;

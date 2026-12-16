@@ -23,6 +23,10 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
 	FString GraphHash;
 
+	/** SDK-compatible run record with typed inputs and optional project routing. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
+	FString ProvenanceJson;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Comfy")
 	FName Backend;
 

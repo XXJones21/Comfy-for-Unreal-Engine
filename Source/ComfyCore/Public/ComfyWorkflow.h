@@ -46,6 +46,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Manifest")
 	TArray<FComfyWorkflowPreset> Presets;
 
+	/** SDK source, one of comfy_interface, detected or linear_data. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Manifest")
+	FString InterfaceOrigin;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Manifest")
+	FString HintsJson;
+
+	/** Export the current interface as a portable comfy_interface v1 manifest. */
+	UFUNCTION(BlueprintPure, Category = "Comfy|Workflow")
+	FString GetInterfaceManifestJson() const;
+
+	/** Set from a standard SDK document. The Unreal import adapter can migrate older bundles. */
+	bool LoadDocument(const FString& Json, bool bDetectInterface, bool bMigrateLegacy, FString& OutError);
+
 	/** Node classes the graph needs. Checked against a backend before submitting. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Graph")
 	TArray<FString> RequiredNodeClasses;
@@ -62,7 +76,7 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Graph")
 	FString SourceFile;
 
-	/** Built-in workflows saved as assets: MD5 of the Resources/Workflows file they were made from, so the editor can tell when to update them. */
+	/** Built-in source fingerprint, including the optional matching Resources/Templates canvas. */
 	UPROPERTY(VisibleAnywhere, Category = "Graph", AdvancedDisplay)
 	FString BuiltInSourceHash;
 
@@ -95,14 +109,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Comfy|Workflow")
 	FString GetInputSchemaJson() const;
 
-	/**
-	 * Apply the comfy_unreal manifest stored in a ComfyUI canvas save (extra.comfy_unreal), as the
-	 * Comfy for Unreal extension writes it. Returns false when the save carries none.
-	 */
-	bool ApplyManifestFromCanvas(const FString& CanvasJson);
+	/** Validate typed JSON values, ready for use with the named run API. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Workflow")
+	bool BindInputsJson(const FString& Json, TMap<FString, FString>& Values, FString& OutError) const;
 
-	/** Apply a comfy_unreal manifest object (docs/MANIFEST.md). Inputs and outputs it lists replace what detection found. */
-	void ApplyManifestObject(const TSharedPtr<FJsonObject>& Manifest);
+	/** Resolve one named preset. Imported presets cannot authorize local file reads. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Workflow")
+	bool GetPresetValues(const FString& Name, TMap<FString, FString>& Values, FString& OutError) const;
+
+	/** Parse the UI save and its API prompt together so invalid metadata cannot partially change the asset. */
+	bool LoadCanvas(const FString& CanvasJson, const FString& ApiJson, bool bDetectInterface, FString& OutError);
 
 	/** Create a transient workflow from API-format JSON, for runtime use without an asset. */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Workflow")
@@ -112,7 +128,7 @@ public:
 	 * Build the graph to submit. Values are keyed by input name; FileReferences hold the
 	 * backend's reference for each File input after upload (a filename or a core/ASSET object).
 	 */
-	TSharedPtr<FJsonObject> BuildGraph(const TMap<FString, FString>& Values, const TMap<FString, TSharedPtr<FJsonValue>>& FileReferences, FString& OutError) const;
+	TSharedPtr<FJsonObject> BuildGraph(const TMap<FString, FString>& Values, const TMap<FString, TSharedPtr<FJsonValue>>& FileReferences, FString& OutError, TSharedPtr<FJsonObject> Used = nullptr) const;
 
 	/** class_type of a node in the graph, or empty. */
 	FString GetNodeClass(const FString& NodeId) const;
@@ -132,4 +148,15 @@ public:
 private:
 	TSharedPtr<FJsonObject> ParseGraph(FString& OutError) const;
 
+};
+
+/** A bundled API workflow and its optional same-name ComfyUI editor layout. */
+struct COMFYCORE_API FComfyBuiltInSource
+{
+	FString Document;
+	FString Canvas;
+	FString Hash;
+
+	bool Read(const FString& WorkflowPath, FString& OutError);
+	bool ApplyTo(UComfyWorkflow& Workflow, FString& OutError) const;
 };

@@ -11,3 +11,4 @@ DerivedDataCache/
 __pycache__/
 .DS_Store
 *.mov
+/TASK_LOG.md
