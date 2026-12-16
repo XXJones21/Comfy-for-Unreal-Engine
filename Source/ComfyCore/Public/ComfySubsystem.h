@@ -125,13 +125,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
 	bool SpendsCredits(UPARAM(meta = (ComfyBackend = "true")) FName Backend, const UComfyWorkflow* Workflow) const;
 
-	/** Choices the backend reports for a workflow input (model files, enums). Empty when unknown: probe the backend first. */
+	/** Workflow choices from the backend, including Tatami LoRAs validated at submission on standard Cloud. Empty when unknown. */
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
 	TArray<FString> GetInputOptions(UPARAM(meta = (ComfyBackend = "true")) FName Backend, const UComfyWorkflow* Workflow, const FString& InputName) const;
 
 	/**
 	 * The value a Model input gets when nobody sets it: the first backend file matching its Prefer list.
-	 * Empty when the input has a Prefer list and the backend has none of those files. Without a Prefer list, its default.
+	 * Standard Cloud can resolve unlisted Tatami LoRAs. Other unmatched preferences return an empty value.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
 	FString GetDefaultInputValue(UPARAM(meta = (ComfyBackend = "true")) FName Backend, const UComfyWorkflow* Workflow, const FString& InputName) const;
@@ -250,6 +250,7 @@ private:
 
 	TMap<FName, TSharedPtr<IComfyBackend>> BackendInstances;
 	TMap<FName, FString> BackendFingerprints;
+	friend class FComfyTatamiCloudTest;
 	TMap<FName, FComfyBackendStatus> Statuses;
 	FString SessionApiKey;
 	FName SessionActiveBackend;

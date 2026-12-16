@@ -46,6 +46,7 @@ public:
 
 	void RefreshWorkflows();
 	bool IsHome() const;
+	bool IsTextureGenerator() const;
 	void HandleBackendStatus(const FComfyBackendStatus& Status);
 	UComfyWorkflow* GetSelectedWorkflow() const { return SelectedWorkflow.Get(); }
 
@@ -71,6 +72,25 @@ private:
 	void SetFileFromAsset(const FString& Name, UObject* Asset);
 	bool CanRun() const;
 	FReply OnRun();
+
+	// Texture Generator shares the project history, backend selection and import pipeline.
+	TSharedPtr<struct FComfyTextureState> Generator;
+	TSharedPtr<class SBox> GeneratorHost;
+	void ShowGenerator();
+	void SwitchTextureMode(bool bText);
+	void RefreshTextureResult();
+	void RestoreTextureInputs(const UComfyJob& Job);
+	TSharedRef<SWidget> TextureControls();
+	TSharedRef<SWidget> TextureStage();
+	TSharedRef<SWidget> TextureTools();
+	TSharedRef<SWidget> TextureExamples();
+	TSharedRef<SWidget> TextureModelMenu();
+	TSharedRef<SWidget> TextureExportMenu();
+	void ExportTexture(const FString& Role);
+	void RunTexture();
+	void OpenTextureGraph();
+	void EnhanceTexturePrompt();
+	void SubmitWorkflow(UComfyWorkflow* Workflow, TMap<FString, FString> Values, int32 Count);
 
 	// Main area
 	enum class EHomePage : uint8 { Home, Templates, Workflows, Recents };
@@ -104,7 +124,7 @@ private:
 	void RebuildStrip();
 	TSharedRef<SWidget> MakeJobTile(UComfyJob* Job);
 	void SelectJob(UComfyJob* Job);
-	const FSlateBrush* GetJobBrush(const UComfyJob* Job, const FString& MapName = FString());
+	const FSlateBrush* GetJobBrush(const UComfyJob* Job, const FString& MapName = FString(), bool bThumbnail = false);
 	TSharedRef<SWidget> BuildMapPicker();
 	FString SelectedMap;
 	FText GetPreviewText() const;

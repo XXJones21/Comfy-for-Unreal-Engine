@@ -6,11 +6,13 @@
 
 #include "Backends/ComfyBackend.h"
 #include "ComfyJson.h"
+#include "ComfySettings.h"
 #include "ComfySubsystem.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FComfyTatamiWorkflowTest, "Comfy.Workflow.Tatami",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -96,6 +98,76 @@ bool FComfyTatamiCatalogTest::RunTest(const FString& Parameters)
 	FString Error;
 	auto* Partner = UComfyWorkflow::CreateTransientFromJson(TEXT(R"({"1":{"class_type":"MiniMaxVideoGeneration","inputs":{}}})"), Error);
 	TestTrue(TEXT("Other MiniMax nodes still require credit confirmation"), Partner && Partner->bUsesPartnerNodes);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FComfyTatamiCloudTest, "Comfy.Backend.TatamiCloud",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FComfyTatamiCloudTest::RunTest(const FString& Parameters)
+{
+	auto* Comfy = UComfySubsystem::Get();
+	if (!TestNotNull(TEXT("Runtime subsystem"), Comfy)) return false;
+	const FName Name(TEXT("TatamiCloudCatalogFixture"));
+	auto* Settings = GetMutableDefault<UComfySettings>();
+	if (!TestTrue(TEXT("Isolated fixture"), !Settings->FindBackend(Name) && !Comfy->Statuses.Contains(Name))) return false;
+	auto& Profile = Settings->Backends.AddDefaulted_GetRef();
+	Profile.Name = Name;
+	Profile.Kind = EComfyBackendKind::Cloud;
+	Profile.BaseUrl = TEXT("https://cloud.comfy.org/");
+	auto& Status = Comfy->Statuses.Add(Name);
+	ON_SCOPE_EXIT
+	{
+		Comfy->Statuses.Remove(Name);
+		Settings->Backends.RemoveAll([Name](const FComfyBackendProfile& P) { return P.Name == Name; });
+	};
+
+	auto* Workflow = NewObject<UComfyWorkflow>();
+	Workflow->ApiGraphJson = TEXT(R"({"1":{"class_type":"LoraLoaderModelOnly","inputs":{}},"2":{"class_type":"LoraLoader","inputs":{}}})");
+	auto& Input = Workflow->Inputs.AddDefaulted_GetRef();
+	Input.Name = TEXT("adapter");
+	Input.NodeId = TEXT("1");
+	Input.InputName = TEXT("lora_name");
+	Input.Type = EComfyInputType::Model;
+	auto& Catalog = Status.InputOptions.Add(TEXT("LoraLoaderModelOnly.lora_name"));
+	Catalog.Add(TEXT("other.safetensors"));
+	const auto Missing = [&]() { return Comfy->GetMissingModels(Name, Workflow, {}).Num(); };
+	for (const TCHAR* Role : { TEXT("basecolor"), TEXT("normal"), TEXT("height"), TEXT("roughness"), TEXT("ao") })
+	{
+		Input.DefaultValue = FString::Printf(TEXT("comfy_tatami_%s.safetensors"), Role);
+		Input.Prefer = { Input.DefaultValue };
+		TestEqual(TEXT("Recover preferred name from incomplete catalog"), Comfy->GetDefaultInputValue(Name, Workflow, Input.Name), Input.DefaultValue);
+		TestTrue(TEXT("Choice includes resolved default"), Comfy->GetInputOptions(Name, Workflow, Input.Name).Contains(Input.DefaultValue));
+		TestEqual(TEXT("Worker validates exact name"), Missing(), 0);
+		TestEqual(TEXT("Raw catalog is unchanged"), Catalog.Num(), 1);
+	}
+	TestTrue(TEXT("Still spends Cloud credits"), Comfy->SpendsCredits(Name, Workflow));
+	for (const TCHAR* Invalid : { TEXT("comfy_tatami_bad.safetensors"), TEXT("comfy_tatami_AO.safetensors"), TEXT("dir/comfy_tatami_ao.safetensors") })
+	{
+		TestEqual(TEXT("Reject unknown override"), Comfy->GetMissingModels(Name, Workflow, {{Input.Name, FString(Invalid)}}).Num(), 1);
+	}
+	const FString Installed = TEXT("folder/") + Input.DefaultValue;
+	Catalog.Add(Installed);
+	TestEqual(TEXT("Prefer a catalog match"), Comfy->GetDefaultInputValue(Name, Workflow, Input.Name), Installed);
+	Catalog.Reset();
+	TestEqual(TEXT("Empty Cloud list"), Missing(), 0);
+	Profile.Kind = EComfyBackendKind::Local;
+	TestEqual(TEXT("Local still checks empty list"), Missing(), 1);
+	Profile.Kind = EComfyBackendKind::Deployment;
+	TestEqual(TEXT("Deployment still checks empty list"), Missing(), 1);
+	Profile.Kind = EComfyBackendKind::Cloud;
+	Profile.BaseUrl = TEXT("https://cloud.comfy.org.example.invalid");
+	Catalog.Add(TEXT("other.safetensors"));
+	TestTrue(TEXT("Custom endpoint has no matching default"), Comfy->GetDefaultInputValue(Name, Workflow, Input.Name).IsEmpty());
+	TestEqual(TEXT("Custom endpoint checks models"), Missing(), 1);
+	Profile.BaseUrl = TEXT("https://cloud.comfy.org");
+	Input.NodeId = TEXT("2");
+	Status.InputOptions.Add(TEXT("LoraLoader.lora_name"));
+	TestEqual(TEXT("Another loader is checked"), Missing(), 1);
+	Input.NodeId = TEXT("1");
+	Input.InputName = TEXT("other");
+	Status.InputOptions.Add(TEXT("LoraLoaderModelOnly.other"));
+	TestEqual(TEXT("Another field is checked"), Missing(), 1);
 	return true;
 }
 

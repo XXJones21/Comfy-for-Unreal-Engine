@@ -33,6 +33,29 @@
 
 namespace ComfyProfile
 {
+	// Desktop's Texture Generator sends these exact names to standard Cloud even when
+	// its object_info omits them. Let the worker validate these five LoRAs at submission.
+	static bool CanDeferTatamiLora(const UComfySubsystem& Comfy, FName Backend, const FString& Class,
+		const FComfyWorkflowInput& Input, const FString& File)
+	{
+		if (Input.Type != EComfyInputType::Model || Input.bLinked
+			|| !Class.Equals(TEXT("LoraLoaderModelOnly"), ESearchCase::CaseSensitive)
+			|| !Input.InputName.Equals(TEXT("lora_name"), ESearchCase::CaseSensitive)) return false;
+		static constexpr const TCHAR* Files[] = {
+			TEXT("comfy_tatami_basecolor.safetensors"), TEXT("comfy_tatami_normal.safetensors"),
+			TEXT("comfy_tatami_height.safetensors"), TEXT("comfy_tatami_roughness.safetensors"),
+			TEXT("comfy_tatami_ao.safetensors")
+		};
+		for (const TCHAR* Allowed : Files)
+		{
+			if (!File.Equals(Allowed, ESearchCase::CaseSensitive)) continue;
+			FComfyBackendProfile Profile;
+			return Comfy.GetBackendProfile(Backend, Profile) && Profile.Kind == EComfyBackendKind::Cloud
+				&& Profile.BaseUrl.Equals(TEXT("https://cloud.comfy.org"), ESearchCase::IgnoreCase);
+		}
+		return false;
+	}
+
 	static bool UsesSharedKey(const FComfyBackendProfile& Profile)
 	{
 		const FString Origin = ComfyHttp::Origin(Profile.BaseUrl);
@@ -584,8 +607,19 @@ TArray<FString> UComfySubsystem::GetInputOptions(FName Backend, const UComfyWork
 	{
 		return {};
 	}
-	const TArray<FString>* Options = Status->InputOptions.Find(Workflow->GetNodeClass(Input.NodeId) + TEXT(".") + Input.InputName);
-	return Options ? *Options : TArray<FString>();
+	const FString Class = Workflow->GetNodeClass(Input.NodeId);
+	const auto* Catalog = Status->InputOptions.Find(Class + TEXT(".") + Input.InputName);
+	if (!Catalog) return {};
+	TArray<FString> Options = *Catalog;
+	// Keep the form and agent schema in sync with GetDefaultInputValue. Prefer a real
+	// catalog match (including a subfolder) and never change the cached backend status.
+	const FString& Wanted = Input.Prefer.IsEmpty() ? Input.DefaultValue : Input.Prefer[0];
+	if (ComfyProfile::CanDeferTatamiLora(*this, Backend, Class, Input, Wanted)
+		&& ComfyTypes::MatchModel(Options, Input.Prefer).IsEmpty())
+	{
+		Options.AddUnique(Wanted);
+	}
+	return Options;
 }
 
 FString UComfySubsystem::GetDefaultInputValue(FName Backend, const UComfyWorkflow* Workflow, const FString& InputName) const
@@ -624,14 +658,15 @@ TArray<FComfyWorkflowInput> UComfySubsystem::GetMissingModels(FName Backend, con
 			continue;
 		}
 		// An absent catalog entry is unknown. An explicit empty choice list means no models are installed.
-		const auto* Options = Status->InputOptions.Find(Workflow->GetNodeClass(Input.NodeId) + TEXT(".") + Input.InputName);
+		const FString Class = Workflow->GetNodeClass(Input.NodeId);
+		const auto* Options = Status->InputOptions.Find(Class + TEXT(".") + Input.InputName);
 		if (!Options)
 		{
 			continue;
 		}
 		const FString* Given = Inputs.Find(Input.Name);
 		const FString Value = Given && !Given->IsEmpty() ? *Given : GetDefaultInputValue(Backend, Workflow, Input.Name);
-		if (Value.IsEmpty() || !Options->Contains(Value))
+		if (Value.IsEmpty() || (!Options->Contains(Value) && !ComfyProfile::CanDeferTatamiLora(*this, Backend, Class, Input, Value)))
 		{
 			Missing.Add(Input);
 		}
@@ -978,6 +1013,13 @@ void UComfySubsystem::SubmitGraph(UComfyJob* Job, TSharedPtr<IComfyBackend> Back
 	{
 		Job->Fail(Error);
 		return;
+	}
+	// Retain the server-assigned image name for reopening the graph on the
+	// same backend. API v2 asset objects stay scoped to the upload request.
+	if (Job->StudioInputs.Contains(TEXT("generator")))
+	{
+		if (const auto* Ref = References.Find(TEXT("image")); Ref && *Ref && (*Ref)->Type == EJson::String)
+			Job->StudioInputs.Add(TEXT("uploaded_image"), (*Ref)->AsString());
 	}
 	Job->SetState(EComfyJobState::Queued);
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;

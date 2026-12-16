@@ -257,6 +257,12 @@ void UComfyJob::SaveRecord() const
 		InputsJson->SetStringField(Pair.Key, Pair.Value);
 	}
 	Root->SetObjectField(TEXT("inputs"), InputsJson);
+	if (!StudioInputs.IsEmpty())
+	{
+		const TSharedRef<FJsonObject> Form = MakeShared<FJsonObject>();
+		for (const auto& Pair : StudioInputs) Form->SetStringField(Pair.Key, Pair.Value);
+		Root->SetObjectField(TEXT("studio_inputs"), Form);
+	}
 
 	TArray<TSharedPtr<FJsonValue>> OutputValues;
 	for (const FComfyOutputFile& File : Outputs)
@@ -341,6 +347,14 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 			for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*InputsJson)->Values)
 			{
 				Job->Inputs.Add(Pair.Key, Pair.Value.IsValid() ? Pair.Value->AsString() : FString());
+			}
+		}
+		const TSharedPtr<FJsonObject>* Form = nullptr;
+		if (Root->TryGetObjectField(TEXT("studio_inputs"), Form) && Form)
+		{
+			for (const auto& Pair : (*Form)->Values)
+			{
+				if (Pair.Value && Pair.Value->Type == EJson::String) Job->StudioInputs.Add(FString(Pair.Key), Pair.Value->AsString());
 			}
 		}
 		const TArray<TSharedPtr<FJsonValue>>* OutputValues = nullptr;

@@ -53,7 +53,7 @@ void SComfyStudio::OpenCloudAccount()
 
 EVisibility SComfyStudio::GetToolbarVisibility() const
 {
-	return ViewSwitcher && ViewSwitcher->GetActiveWidgetIndex() == 0 && RunView && RunView->IsHome()
+	return ViewSwitcher && ViewSwitcher->GetActiveWidgetIndex() == 0 && RunView && (RunView->IsHome() || RunView->IsTextureGenerator())
 		? EVisibility::Collapsed : EVisibility::Visible;
 }
 

@@ -3,11 +3,9 @@ title: "Get started with Comfy for Unreal"
 description: "Install the Comfy for Unreal plugin, connect it to Comfy Cloud or a local ComfyUI, and run your first Workflow from the Unreal Editor."
 ---
 
-Comfy for Unreal is an Unreal Engine plugin that runs ComfyUI Workflows from inside the Unreal Editor and imports the results as project assets: textures and materials, sound waves, and static meshes. This page takes you from the plugin zip to a result in your level.
+Run ComfyUI workflows from the Unreal Editor and bring the results into your project. You can make textures, materials, sound waves and static meshes.
 
-<Note>
-  This is an alpha build for Comfy Org testers. The plugin is marked as beta and experimental.
-</Note>
+If you already have Comfy Studio open, jump to [Texture Generator](#create-a-pbr-material-with-comfy-tatami) or [bring your own workflow](#add-your-own-workflow).
 
 ## Requirements
 
@@ -24,18 +22,13 @@ The **Graph** view and the Comfy Cloud sign-in use Unreal's embedded web browser
 ## Install the plugin
 
 <Steps>
-  <Step title="Download the plugin zip">
-    Download the Comfy for Unreal alpha zip for Unreal Engine 5.9 (Win64).
+  <Step title="Download the compiled plugin">
+    Go to [GitHub Releases](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases). Under **Assets**, download `ComfyUnreal-0.2.0-UE5.9-Win64.zip`. Close Unreal and extract the ZIP.
 
-    {/* PLACEHOLDER: distribution link not decided. Replace this line with the download link. */}
-    **Download link:** `TBD`
+    This package targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
   </Step>
-  <Step title="Unzip it into your project">
-    Unzip the plugin into your project's `Plugins` folder. When you're done, this file exists:
-
-    ```text
-    <YourProject>/Plugins/ComfyUnreal/ComfyUnreal.uplugin
-    ```
+  <Step title="Put the plugin in your project">
+    Copy the whole `ComfyUnreal` folder, including `Content` and `Resources`, into your project's `Plugins` folder. Create `Plugins` if needed. Check that the descriptor is at `YourProject/Plugins/ComfyUnreal/ComfyUnreal.uplugin`.
   </Step>
   <Step title="Enable the plugin">
     Open the project in Unreal Editor 5.9. Select **Edit > Plugins**, search for **Comfy for Unreal**, and make sure it's enabled.
@@ -61,7 +54,7 @@ Comfy Studio has two views. Switch between them with **Run** and **Graph** at th
 | **Run** | Run a Workflow and bring the results into the project. |
 | **Graph** | Edit graphs in ComfyUI on the active backend, and send them to Unreal. |
 
-The status line stays visible in both views. On Home, the backend picker and **Settings** are at the bottom of the sidebar. They move to the status line in Graph and the workflow form.
+On Home, the backend picker and **Settings** are at the bottom of the sidebar. In Texture Generator, choose the backend above **Make material**. Other Run forms and Graph have the picker and **Settings** in the status line.
 
 | Item | What it does |
 | --- | --- |
@@ -130,16 +123,11 @@ Select a backend above **Settings** in the Home sidebar, then follow the tab tha
     1. Start ComfyUI. In Comfy Desktop, start your local ComfyUI.
     2. In the backend picker, select **Desktop**.
 
-    Comfy Studio looks for ComfyUI at these addresses, in order, and uses the first one that answers:
-
-    1. The URL on the **Desktop** backend profile (`http://127.0.0.1:8188` by default).
-    2. The ports set on Comfy Desktop's local installations.
-    3. `http://127.0.0.1:8000`
-    4. `http://127.0.0.1:8188`
+    By default, Studio checks the configured address (`http://127.0.0.1:8188`), ports used by Comfy Desktop, and common local ports including 8188 and 8000. It also checks 8189 when Desktop has a local installation.
 
     The status line reads **Connected** followed by the address it found.
 
-    To use a ComfyUI at another address, click **Settings** in the status line and change the **Desktop** backend's URL in **Project Settings > Plugins > Comfy**.
+    To connect to a specific server, open **Settings** on Home. In **Project Settings > Plugins > Comfy**, set the Desktop profile's **Base URL** and disable **Find Local Comfy**.
 
     <Note>
       Project Settings are saved in the project's `Config/DefaultGame.ini`, so a changed URL reaches everyone who shares the project through source control. Comfy API Keys are never saved there.
@@ -150,6 +138,8 @@ Select a backend above **Settings** in the Home sidebar, then follow the tab tha
 </Tabs>
 
 ## Run a Workflow
+
+For the two material cards, go to [Texture Generator](#create-a-pbr-material-with-comfy-tatami). For the other starters and your own workflows, follow these steps.
 
 1. Click **Run** in the status line.
 2. Choose a starter under **Templates**, or open **Workflows** for your project and server workflows. You can also search from **Home**. Use **Back to home** to return from the input form, or **Recents** to reopen an earlier run.
@@ -165,13 +155,39 @@ Select a backend above **Settings** in the Home sidebar, then follow the tab tha
 
 ### Create a PBR material with Comfy Tatami
 
-The two featured cards on **Home** have separate actions for the native form and the original graph. **Open in Graph** opens a new tab on Desktop or Cloud. To generate and import through Unreal, choose **Open in Run**.
+On **Home**, select **Open in Run** on either Tatami card. Both open **Texture Generator**. Switch between **Text** and **Image** at the top of the form. **All apps** returns to Home.
 
-1. Select **Image to Material** for a top-down image or a texture selected in the Content Browser. Select **Text to Material** for a prompt and seed.
-2. Expand **Models** to review the selected backend's files. The image workflow needs 12 files. The text workflow uses those same files plus three MiniMax H3 weights. Use **Check** after installing files.
-3. Pick a Content Browser destination and keep **Create a PBR material from all five maps** checked. Turn off **Import results when they finish** if you want to inspect the results before importing.
-4. Choose **Run**. Use the map tabs to review base color, normal, roughness, ambient occlusion and height. The text workflow also produces a source texture.
-5. Use **Import** if you chose manual import, then **Show in Content Browser**. The new material instance has adjustable **Tiling** and **HeightRatio**. Height uses 16-bit data for parallax. **Replace on selection** applies the instance to selected meshes, and **Revert** restores their previous materials.
+| Start with | What to do |
+| --- | --- |
+| **Text to Material** | Describe the surface or choose a prompt from **Examples**. Start with **MiniMax H3 Image** at **2K**. Models that support **4K** show a second resolution button. |
+| **Image to Material** | Drop a top-down image onto the form, use **Viewport** to capture a view, or select a 2D texture in the Content Browser and click **Use selection**. The image sets the resolution. |
+
+1. For a repeating material, turn on **Seamless** if the model supports it. Choose the maps you need from **Base color**, **Normal**, **Height**, **Roughness** and **Ambient occlusion**.
+2. Open **Unreal import options** to choose the destination or turn off automatic import. With the defaults, Studio creates a material instance, its parent and the requested textures in `/Game/Comfy/Generated`.
+3. Check the backend above **Make material**, then click **Make material**. Cloud uses credits. The displayed estimate is approximate. Partner models can also spend credits when you use Desktop.
+4. Choose a **Mesh** and increase **Repeat** to see where tiles meet. Drag to orbit, scroll to zoom and double-click to reset. Select a map to adjust its preview or open **Details** to see it flat. **Export** saves one file or a ZIP of the original files at full resolution. The 3D preview uses textures up to 2048 pixels.
+5. If you chose manual import, click **Import**. Click **Show assets** to find the instance and drag it onto a mesh. **Apply to selection** replaces every material slot on the selected actors. **Revert** restores their previous assignments.
+
+**Working from text.** The generator adds the instructions for a flat, top-down view. Describe the material, its colors, the scale of the pattern and signs of wear. Use a fixed **Seed** to compare small changes. You can also pick **Random**, **Increment** or **Decrement**. **Enhance** sends a separate prompt-writing job to Qwen on the selected backend and can use credits.
+
+**Choosing fewer maps.** Text always saves the source texture. Turn off all five maps for **Make texture**. Image needs at least one map. Choosing only **Height** in Image mode imports a standalone 16-bit texture.
+
+**Adjusting the material.** Open the material instance to change `Tiling` or `HeightRatio`. Height uses `BumpOffset` for parallax. The mesh geometry stays the same. The bundled Tatami workflows enable **Flip Green Channel** on normal textures for Unreal and preserve the original PNG. For earlier imports, check that setting on the normal texture.
+
+**Editing a graph.** On Home, **Open in Graph** opens the original template. On a result, **Open in ComfyUI** opens that run's graph. If the upload is unavailable on your current backend, select your source image again. Opening a graph does not start a run.
+
+#### Local models for Tatami
+
+Standard Comfy Cloud ran both bundled workflows at 2K without a custom deployment. You can skip these downloads if you use Cloud.
+
+For local runs, use ComfyUI **0.49.0 or later**. The [bundled templates](../../Resources/Templates/README.md) come from ComfyUI 0.49.2. Expand **Models** on a Home card to see the required file paths. Install the files under the active ComfyUI installation's `models` directory, keeping the subfolders intact. Click **Check** or **Retry** after installation.
+
+| Default workflow with all maps | Files | Approximate disk space |
+| --- | --- | --- |
+| Image to Material | [12 Tatami files](https://huggingface.co/Comfy-Org/Comfy-Tatami) | 27.74 GiB |
+| Text to Material with MiniMax H3 | The same 12 files plus the [image model and VAE](https://huggingface.co/Comfy-Org/MiniMax-H3-Image) and [text encoder](https://huggingface.co/Comfy-Org/MiniMax-H3) | 73.65 GiB total |
+
+[Other text models](../../Resources/TextureGenerator/README.md) have different requirements. If memory is tight with Unreal open, try a 512 × 512 copy of an image first. After canceling, wait for Desktop to release the job before trying again.
 
 ### Choose a Workflow
 
@@ -183,7 +199,7 @@ The picker and the library group Workflows by where they come from, then by type
 | **Server** | The Workflow library of the connected ComfyUI, when it has the Comfy for Unreal extension. |
 | **Built-in** | Workflows that ship with the plugin. |
 
-The built-in Workflows use ComfyUI's own Nodes only, so they run on Comfy Cloud and on a local ComfyUI. Comfy Cloud has every model they use. On a local ComfyUI, download the models first:
+The six other starters use the models listed below. On Desktop, install the files before running the workflow. On a hosted service, availability depends on the selected backend.
 
 | Workflow | Makes | Model files to download for a local ComfyUI |
 | --- | --- | --- |
@@ -194,7 +210,7 @@ The built-in Workflows use ComfyUI's own Nodes only, so they run on Comfy Cloud 
 | **Music Track** | A music track, instrumental by default | `ace_step_1.5_turbo_aio.safetensors` (10 GB) |
 | **Image to Mesh** | An untextured static mesh from one image | `hunyuan3d-dit-v2_fp16.safetensors` (4.9 GB) |
 
-When the backend doesn't have a file, the Workflow's model card names it and shows a **Download** button. See [A model card says "Not found on this backend"](#troubleshooting).
+If a local model is missing, look for **Download** on its model card. See [A model card says "Not found on this backend"](#troubleshooting).
 
 ### Fill in the inputs
 
@@ -235,6 +251,8 @@ If a run fails, the message above **Run** reads `<Workflow name> failed:` follow
 
 ## Use a result
 
+For material previews and **Show assets**, see [Texture Generator](#create-a-pbr-material-with-comfy-tatami). The controls below apply to the other Run forms.
+
 Click a result in the strip to show it in the preview. Image results show the image. Other results show their kind and file name, with a button:
 
 - **Play** plays a sound or music result in the editor. Click **Stop** to stop it.
@@ -269,12 +287,14 @@ Results import as these asset types:
 
 ## Find earlier runs
 
-After your first run, a **Project runs** button appears under **Run**. It shows how many runs the project has and when the last one ran.
+Choose **Recents** on Home to reopen a result. Texture Generator also shows recent material thumbnails under the preview. Reopening a Text run made in Texture Generator restores the seed used for that result.
+
+In other Run forms, a **Project runs** button appears under **Run** after your first job. It shows how many runs the project has and when the last one ran.
 
 - Click **Project runs** to list the project's runs, newest first. Hover a run to see the inputs it used.
-- Click a run to show its result again. Its Workflow and inputs go back into the form, so you can run it again as is or with a change. Seeds aren't restored.
+- Click a run to show its result again. Its Workflow and inputs go back into the form, so you can run it again as is or with a change. Those forms keep their current seed settings.
 
-The list shows the 50 most recent runs. Every run and its output files are kept in your project's `Saved/Comfy/Jobs` folder, so the list survives editor restarts.
+The list shows the 50 most recent runs. Every run and its output files are kept in your project's `Saved/Comfy/Jobs` folder, so the list survives editor restarts. Review prompts, file paths and identifiers in job records and imported asset metadata before sharing them.
 
 {/* SCREENSHOT: /images/comfy-unreal/project-runs.png. Shows the Project runs list open, with thumbnails, titles and times. Remove the comment markers around the Frame below when the image exists. */}
 {/* <Frame>
@@ -306,7 +326,7 @@ Comfy Studio builds the input cards in this order of preference:
 2. The inputs chosen in ComfyUI's App Mode, when the Workflow has them.
 3. Detection of common inputs, such as prompts, seeds, sizes, steps, model names, and load and save Nodes.
 
-The manifest format is described in `docs/MANIFEST.md` in the plugin folder.
+See the [workflow manifest guide](../MANIFEST.md) for named inputs, outputs and presets.
 
 ### The optional ComfyUI extension
 
@@ -316,7 +336,6 @@ The Comfy for Unreal extension for ComfyUI lets a Workflow author choose exactly
 - A **Send to Unreal** button in ComfyUI's action bar.
 - An **Unreal** sidebar tab that lists the Workflows saved in the ComfyUI server's library. Comfy Studio lists those Workflows under **Server**.
 
-{/* PLACEHOLDER: how alpha testers install the ComfyUI extension is not decided. */}
 
 ## Use Workflows in Blueprints
 
@@ -328,7 +347,7 @@ The plugin's Blueprint nodes run Workflows while the game runs and load the resu
 
 A misspelled input name or a value that doesn't fit the input fails the run, and **On Failed** says which input. The older **Run Comfy Workflow (String Map)** node still takes a map of strings.
 
-For a complete example, see [Tutorial: generate a texture when the player steps on a pad](./tutorial-texture-pad).
+For a complete example, see [Tutorial: generate a texture when the player steps on a pad](./tutorial-texture-pad.mdx).
 
 ## Troubleshooting
 
@@ -371,7 +390,6 @@ For a complete example, see [Tutorial: generate a texture when the player steps 
 
     When a run made with a Comfy API Key fails because the account has no Comfy Credits left, the error reads **out of credits (402). Add credits at platform.comfy.org.**
 
-    {/* PLACEHOLDER: where testers add Comfy Credits or upgrade, and what a sign-in run shows at 0 credits, is not verified. */}
   </Accordion>
   <Accordion title="A model card says &quot;Not found on this backend&quot;">
     The backend doesn't have a model file the Workflow needs. Comfy Studio doesn't swap in another file, because a different model gives wrong results or fails partway through. **Run** stops and lists every missing file with its size, its folder and a download link.
@@ -403,8 +421,4 @@ For a complete example, see [Tutorial: generate a texture when the player steps 
 
 ## Send feedback
 
-{/* PLACEHOLDER: the alpha feedback channel is not decided. Replace this section's text with the channel. */}
-
-**Feedback channel:** `TBD`
-
-When you report a problem, include the status line text (hover it for the full message) and the error shown above **Run**.
+Include the Unreal and ComfyUI versions, selected backend, workflow name, steps and the error message. Remove API keys, cookies, private paths and prompts before sharing logs.

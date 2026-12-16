@@ -69,6 +69,9 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
 	FString Title;
 
+	/** Local form state for project history. Never submitted to a backend or added to SDK provenance. */
+	TMap<FString, FString> StudioInputs;
+
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
 	TMap<FString, FString> Inputs;
 

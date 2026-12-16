@@ -7,6 +7,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "ComfyJob.h"
 #include "ComfyProvenanceUserData.h"
+#include "ComfyTatamiGraph.h"
+#include "ComfyTextureRecipe.h"
 #include "Engine/Texture2D.h"
 #include "HAL/FileManager.h"
 #include "ImageCore.h"
@@ -89,6 +91,10 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Incomplete set rejected before creating assets"), Import().IsEmpty() && Error.Contains(TEXT("height")));
 	if (!AddOutput(TEXT("height"), Height)) return false;
 	const FString HeightPath = Job->Outputs.Last().LocalPath;
+	UTexture2D* Thumbnail = FComfyTextureRecipe::LoadThumbnail(HeightPath);
+	TestTrue(TEXT("A 16-bit height gets a transient color preview without upscaling"),
+		Thumbnail && Thumbnail->HasAnyFlags(RF_Transient) && Thumbnail->GetPixelFormat() == PF_B8G8R8A8
+		&& Thumbnail->GetSizeX() == Height.SizeX && Thumbnail->GetSizeY() == Height.SizeY);
 	Job->Outputs.Last().LocalPath = Job->Outputs[1].LocalPath;
 	TestTrue(TEXT("Reject an 8-bit height instead of inventing precision"), Import().IsEmpty() && Error.Contains(TEXT("16-bit")));
 	Job->Outputs.Last().LocalPath = HeightPath;
@@ -162,6 +168,59 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	};
 	TestTrue(TEXT("Text to Material converts +Y normals and keeps source pixels"), CheckNormals(First, true));
 
+	auto ImportSelected = [&](const TSet<FString>& Keys, bool bMaterial)
+	{
+		auto Result = UComfyEditorLibrary::ImportTatamiSelection(Job.Get(), Destination, TEXT("Selected"), Keys,
+			bMaterial ? &Options : nullptr, Error, false);
+		Cleanup.Append(Result);
+		return Result;
+	};
+	TestTrue(TEXT("Explicit selection cannot be empty"), ImportSelected({}, false).IsEmpty() && !Error.IsEmpty());
+	TestTrue(TEXT("Unknown entries cannot silently shrink a selection"),
+		ImportSelected({ TEXT("normal"), TEXT("invalid") }, false).IsEmpty() && Error.Contains(TEXT("invalid")));
+	Job->Outputs[2].Role = TEXT("base_color");
+	TestTrue(TEXT("Reject conflicting output roles even when the other map is off"),
+		ImportSelected({ TEXT("normal") }, false).IsEmpty() && Error.Contains(TEXT("Ambiguous")));
+	Job->Outputs[2].Role.Reset();
+	TestTrue(TEXT("Height alone requires texture export"), ImportSelected({ TEXT("height") }, true).IsEmpty());
+	const auto OnlyHeight = ImportSelected({ TEXT("height") }, false);
+	if (!TestEqual(TEXT("One selected texture needs no material"), OnlyHeight.Num(), 1)) return false;
+	auto* SelectedHeight = Cast<UTexture2D>(OnlyHeight[0]);
+	TestTrue(TEXT("Sparse texture export keeps 16-bit height intact"), SelectedHeight && !SelectedHeight->SRGB
+		&& SelectedHeight->Source.GetMipImage(Recovered, 0) && Recovered.RawData == Height.RawData);
+
+	const auto Partial = ImportSelected({ TEXT("texture"), TEXT("normal") }, true);
+	if (!TestEqual(TEXT("Normal and source create only the two selected textures and a material pair"), Partial.Num(), 4)) return false;
+	auto* PartialParent = Cast<UMaterial>(Partial[1]);
+	auto* Fallback = Cast<Sample>(Editor::GetMaterialPropertyInputNode(PartialParent, MP_BaseColor));
+	auto* Normal = Cast<Sample>(Editor::GetMaterialPropertyInputNode(PartialParent, MP_Normal));
+	TestTrue(TEXT("Missing base color samples the source without relabeling the asset"),
+		Fallback && Fallback->Texture == Partial[3] && Fallback->ParameterName == TEXT("BaseColor")
+		&& UComfyEditorLibrary::GetProvenance(Partial[3]) && UComfyEditorLibrary::GetProvenance(Partial[3])->OutputName == TEXT("texture"));
+	TestTrue(TEXT("No height uses tiled UVs directly and preserves the normal orientation"),
+		Normal && Normal->Texture == Partial[2] && CheckNormals(Partial, true) && Fallback
+		&& Cast<UMaterialExpressionMultiply>(Normal->Coordinates.Expression)
+		&& Fallback->Coordinates.Expression == Normal->Coordinates.Expression);
+	TestTrue(TEXT("Omitted maps stay disconnected"), !Editor::GetMaterialPropertyInputNode(PartialParent, MP_Roughness)
+		&& !Editor::GetMaterialPropertyInputNode(PartialParent, MP_AmbientOcclusion));
+
+	const auto OnlySource = ImportSelected({ TEXT("texture") }, true);
+	if (!TestEqual(TEXT("Text mode supports disabling every generated map"), OnlySource.Num(), 3)) return false;
+	auto* SourceSample = Cast<Sample>(Editor::GetMaterialPropertyInputNode(Cast<UMaterial>(OnlySource[1]), MP_BaseColor));
+	TestTrue(TEXT("A texture-only material uses the source as its albedo"), SourceSample && SourceSample->Texture == OnlySource[2]);
+
+	TStrongObjectPtr<UMaterial> Preview(NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient));
+	if (!TestTrue(TEXT("Preview accepts the same maps"), ComfyEditorPrivate::BuildTatamiGraph(Preview.Get(), Maps, Error))) return false;
+	TMap<FName, float> Scalars;
+	for (UMaterialExpression* Expression : Preview->GetExpressions())
+	{
+		if (auto* Scalar = Cast<UMaterialExpressionScalarParameter>(Expression))
+			Scalars.Add(Scalar->ParameterName, Scalar->DefaultValue);
+	}
+	TestTrue(TEXT("Preview supplies independently adjustable map strengths"),
+		Scalars.FindRef(TEXT("HeightRatio")) == 0.03f && Scalars.FindRef(TEXT("NormalStrength")) == 1.f
+		&& Scalars.FindRef(TEXT("RoughnessScale")) == 1.f && Scalars.FindRef(TEXT("AmbientOcclusionStrength")) == 1.f);
+
 	Job->WorkflowSource.Reset();
 	Job->Outputs.RemoveAt(0);
 	Job->Outputs[0].Name = TEXT("79");
@@ -181,6 +240,14 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	}
 	Job->Outputs.Pop();
 	TestTrue(TEXT("Baked image workflow recognized with incomplete outputs"), UComfyEditorLibrary::IsTatamiJob(Job.Get()));
+	TestTrue(TEXT("Strict import still requires all five maps"), Import().IsEmpty() && Error.Contains(TEXT("height")));
+	TestTrue(TEXT("Explicit requests still require every selected map"),
+		ImportSelected({ TEXT("ao"), TEXT("height") }, false).IsEmpty() && Error.Contains(TEXT("height")));
+	TestTrue(TEXT("An explicitly selected source cannot silently disappear"),
+		ImportSelected({ TEXT("texture") }, false).IsEmpty() && Error.Contains(TEXT("texture")));
+	const auto OnlyAO = ImportSelected({ TEXT("ao") }, false);
+	TestTrue(TEXT("A partial job can select AO by manifest role"), OnlyAO.Num() == 1
+		&& UComfyEditorLibrary::GetProvenance(OnlyAO[0]) && UComfyEditorLibrary::GetProvenance(OnlyAO[0])->OutputName == TEXT("ao"));
 	Job->WorkflowPath.Reset();
 	TestFalse(TEXT("Unrelated partial image set stays on the regular path"), UComfyEditorLibrary::IsTatamiJob(Job.Get()));
 	return true;

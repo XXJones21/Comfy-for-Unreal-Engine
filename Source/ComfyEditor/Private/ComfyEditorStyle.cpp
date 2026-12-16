@@ -98,6 +98,9 @@ void FComfyEditorStyle::Register()
 	// The landing page uses neutral surfaces and white actions like the Comfy web app.
 	const FLinearColor Ink(FColor(11, 11, 12)), Rail(FColor(22, 22, 23)), Raised(FColor(32, 32, 34));
 	const FLinearColor Paper(FColor(240, 240, 242)), Active(FColor(46, 46, 48));
+	StyleSet->Set("Comfy.Switch.On", new FSlateRoundedBoxBrush(Paper, 10.f));
+	StyleSet->Set("Comfy.Switch.Off", new FSlateRoundedBoxBrush(FLinearColor(FColor(82,82,86)), 10.f));
+	StyleSet->Set("Comfy.Switch.Dot", new FSlateRoundedBoxBrush(Ink, 10.f));
 	StyleSet->Set("Comfy.Home.Black", new FSlateColorBrush(FLinearColor(FColor(5, 5, 6))));
 	StyleSet->Set("Comfy.Home.Body", new FSlateRoundedBoxBrush(Ink, RadiusXl));
 	StyleSet->Set("Comfy.Home.Rail", new FSlateRoundedBoxBrush(Rail, RadiusXl));

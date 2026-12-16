@@ -19,6 +19,14 @@ For Cloud and deployment profiles, **Project ID** sends `X-Comfy-Project-ID` on 
 
 **Allow Credit Spend** defaults to enabled on existing profiles for compatibility. Disable it on any profile that must never launch a paid run. The Canvas card starts with spending disabled. Use `RunWorkflowChecked` for an explicit per-run decision. A false value at either level blocks remote submissions. Local runs with spending disabled require a fresh node catalog at the selected address, all requested classes present and no Partner Nodes. Failure to verify stops the job before upload. The ordinary `RunWorkflow` API follows the profile setting. Review custom nodes and the server you use, since the catalog is supplied by that server.
 
+### Accounts and workspaces
+
+In Comfy Studio, **Log in** opens the Cloud sign-in page. Choose **Back to Studio** and select **Comfy Cloud**. A valid configured API key takes precedence over the embedded session. Changing workspaces or logging out leaves that key in place. Check the key and **Project ID** if a run appears under an unexpected account. Keep Studio open while browser-backed jobs run.
+
+### Tatami on standard Cloud
+
+Both bundled Tatami workflows ran at 2048 × 2048 on the standard Cloud service. Its catalog can omit the five Tatami LoRA files for base color, normal, height, roughness and ambient occlusion. For these exact filenames on `LoraLoaderModelOnly.lora_name` at `https://cloud.comfy.org`, Unreal lets the service check availability on submission. Local and custom profiles retain their model checks. [Test both workflows with Unreal MCP](DEVELOPMENT.md#test-both-tatami-workflows-on-standard-cloud).
+
 ## Bind and run
 
 1. Import a [portable workflow](MANIFEST.md). The Unreal importer migrates existing host tags. For strict SDK interpretation in C++, call `LoadDocument(Json, true, false, Error)`. Use `GetInterfaceManifestJson()` to export the interface.
@@ -42,7 +50,8 @@ Run the following from the plugin directory with the editor executable and dispo
 
 ```powershell
 python -B tools/build_starter_workflows.py --check
-node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs
+python -B tools/build_tatami_workflows.py --check
+node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs tools/test_template_bridge.mjs
 python -B tools/test_comfy_backends.py $editor $project
 ```
 

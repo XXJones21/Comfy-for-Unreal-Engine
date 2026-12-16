@@ -2,6 +2,7 @@
 
 #include "ComfyEditorLibrary.h"
 #include "ComfyEditorModule.h"
+#include "ComfyTatamiGraph.h"
 #include "Framework/Docking/TabManager.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "ComfyCoreModule.h"
@@ -35,7 +36,11 @@
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionBumpOffset.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionNormalize.h"
+#include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
@@ -419,50 +424,132 @@ namespace ComfyEditorPrivate
 			|| (Map.Role && File.Role.Equals(Map.Role, ESearchCase::IgnoreCase)));
 	}
 
-	static bool BuildTatamiGraph(UMaterial* Material, const TArray<UTexture2D*>& Textures, FString& OutError)
+	// Preview-only parameters let the viewport adjust the response without changing
+	// the downloaded data or baking any viewer settings into the exported material.
+	static UMaterialExpression* ModulatePreviewMap(UMaterial* Material, EMaterialProperty Property, UMaterialExpression* Sample)
+	{
+		auto Add = [Material](UClass* Class)
+		{
+			return UMaterialEditingLibrary::CreateMaterialExpressionEx(Material, nullptr, Class, nullptr, 0, 0, false);
+		};
+		auto* Strength = Cast<UMaterialExpressionScalarParameter>(Add(UMaterialExpressionScalarParameter::StaticClass()));
+		if (!Strength) return nullptr;
+		Strength->DefaultValue = 1.f;
+		if (Property == MP_Normal)
+		{
+			// Strength scales only X and Y. Keeping Z fixed avoids inverting steep normals above 1.
+			Strength->ParameterName = TEXT("NormalStrength");
+			auto* Axis = Cast<UMaterialExpressionConstant3Vector>(Add(UMaterialExpressionConstant3Vector::StaticClass()));
+			auto* Factors = Cast<UMaterialExpressionLinearInterpolate>(Add(UMaterialExpressionLinearInterpolate::StaticClass()));
+			auto* Product = Cast<UMaterialExpressionMultiply>(Add(UMaterialExpressionMultiply::StaticClass()));
+			auto* Unit = Cast<UMaterialExpressionNormalize>(Add(UMaterialExpressionNormalize::StaticClass()));
+			if (!Axis || !Factors || !Product || !Unit) return nullptr;
+			Axis->Constant = FLinearColor(0.f, 0.f, 1.f);
+			Factors->A.Connect(0, Axis);
+			Factors->ConstB = 1.f;
+			Factors->Alpha.Connect(0, Strength);
+			Product->A.Connect(0, Sample);
+			Product->B.Connect(0, Factors);
+			Unit->VectorInput.Connect(0, Product);
+			return Unit;
+		}
+
+		auto* Clamped = Cast<UMaterialExpressionSaturate>(Add(UMaterialExpressionSaturate::StaticClass()));
+		if (!Clamped) return nullptr;
+		if (Property == MP_Roughness)
+		{
+			Strength->ParameterName = TEXT("RoughnessScale");
+			auto* Product = Cast<UMaterialExpressionMultiply>(Add(UMaterialExpressionMultiply::StaticClass()));
+			if (!Product) return nullptr;
+			Product->A.Connect(1, Sample);
+			Product->B.Connect(0, Strength);
+			Clamped->Input.Connect(0, Product);
+		}
+		else
+		{
+			Strength->ParameterName = TEXT("AmbientOcclusionStrength");
+			auto* Blend = Cast<UMaterialExpressionLinearInterpolate>(Add(UMaterialExpressionLinearInterpolate::StaticClass()));
+			if (!Blend) return nullptr;
+			Blend->ConstA = 1.f;
+			Blend->B.Connect(1, Sample);
+			Blend->Alpha.Connect(0, Strength);
+			Clamped->Input.Connect(0, Blend);
+		}
+		return Clamped;
+	}
+
+	bool BuildTatamiGraph(UMaterial* Material, const TMap<FString, UTexture2D*>& Textures, FString& OutError)
 	{
 		using Editor = UMaterialEditingLibrary;
 		using Sample = UMaterialExpressionTextureSampleParameter2D;
 		using Scalar = UMaterialExpressionScalarParameter;
-		auto* UV = Editor::CreateMaterialExpression(Material, UMaterialExpressionTextureCoordinate::StaticClass(), -1500, 0);
-		auto* Tiling = Cast<Scalar>(Editor::CreateMaterialExpression(Material, Scalar::StaticClass(), -1500, 180));
-		auto* Scale = Cast<UMaterialExpressionMultiply>(Editor::CreateMaterialExpression(Material, UMaterialExpressionMultiply::StaticClass(), -1240, 60));
-		auto* Ratio = Cast<Scalar>(Editor::CreateMaterialExpression(Material, Scalar::StaticClass(), -980, 480));
-		auto* Bump = Cast<UMaterialExpressionBumpOffset>(Editor::CreateMaterialExpression(Material, UMaterialExpressionBumpOffset::StaticClass(), -680, 60));
-		if (!UV || !Tiling || !Scale || !Ratio || !Bump) return false;
+		OutError.Reset();
+		if (!Material || Textures.IsEmpty()) return false;
+		const bool bPreview = Material->HasAnyFlags(RF_Transient);
+		auto AddNode = [Material, bPreview](UClass* Class, int32 X, int32 Y)
+		{
+			return Editor::CreateMaterialExpressionEx(Material, nullptr, Class, nullptr, X, Y, !bPreview);
+		};
+		auto* UV = AddNode(UMaterialExpressionTextureCoordinate::StaticClass(), -1500, 0);
+		auto* Tiling = Cast<Scalar>(AddNode(Scalar::StaticClass(), -1500, 180));
+		auto* Scale = Cast<UMaterialExpressionMultiply>(AddNode(UMaterialExpressionMultiply::StaticClass(), -1240, 60));
+		if (!UV || !Tiling || !Scale) return false;
 		Tiling->ParameterName = TEXT("Tiling");
 		Tiling->DefaultValue = 1.f;
 		Scale->A.Connect(0, UV);
 		Scale->B.Connect(0, Tiling);
-		Ratio->ParameterName = TEXT("HeightRatio");
-		Ratio->DefaultValue = 0.02f;
-		Bump->Coordinate.Connect(0, Scale);
-		Bump->HeightRatioInput.Connect(0, Ratio);
 
-		for (int32 Index = 0; Index < Textures.Num(); ++Index)
+		// Only create relief controls when a height map can affect the other samples.
+		UMaterialExpression* Coordinates = Scale;
+		if (UTexture2D* Height = Textures.FindRef(TEXT("height")))
 		{
-			const FTatamiMap& Map = TatamiMaps[Index];
-			if (Map.bSource) continue;
-			const bool bHeight = Map.IsHeight();
-			auto* Node = Cast<Sample>(Editor::CreateMaterialExpression(Material, Sample::StaticClass(),
-				bHeight ? -980 : -360, bHeight ? 120 : Index * 310 - 350));
+			auto* Node = Cast<Sample>(AddNode(Sample::StaticClass(), -980, 120));
 			if (!Node) return false;
-			Node->ParameterName = Map.Parameter;
-			Node->Texture = Textures[Index];
-			Node->SamplerType = Map.Sampler;
-			if (bHeight)
+			Node->ParameterName = TEXT("Height");
+			Node->Texture = Height;
+			Node->SamplerType = SAMPLERTYPE_LinearGrayscale;
+			Node->Coordinates.Connect(0, Scale);
+			if (bPreview && Textures.Num() == 1)
 			{
-				Node->Coordinates.Connect(0, Scale);
-				Bump->Height.Connect(1, Node); // R, sampled before the parallax offset.
+				if (!Editor::ConnectMaterialProperty(Node, TEXT("R"), MP_BaseColor)) return false;
 			}
 			else
 			{
-				Node->Coordinates.Connect(0, Bump);
-				if (!Editor::ConnectMaterialProperty(Node, Map.Compression == TC_Grayscale ? TEXT("R") : TEXT("RGB"), Map.Property))
-					return false;
+				auto* Ratio = Cast<Scalar>(AddNode(Scalar::StaticClass(), -980, 480));
+				auto* Bump = Cast<UMaterialExpressionBumpOffset>(AddNode(UMaterialExpressionBumpOffset::StaticClass(), -680, 60));
+				if (!Ratio || !Bump) return false;
+				Ratio->ParameterName = TEXT("HeightRatio");
+				Ratio->DefaultValue = bPreview ? 0.03f : 0.02f;
+				Bump->Coordinate.Connect(0, Scale);
+				Bump->HeightRatioInput.Connect(0, Ratio);
+				Bump->Height.Connect(1, Node); // R, sampled before the parallax offset.
+				Coordinates = Bump;
 			}
 		}
-		if (FApp::CanEverRender())
+
+		int32 Y = -350;
+		for (const FTatamiMap& Map : TatamiMaps)
+		{
+			if (Map.bSource || Map.IsHeight()) continue;
+			UTexture2D* Texture = Textures.FindRef(Map.Output);
+			if (!Texture && Map.Property == MP_BaseColor) Texture = Textures.FindRef(TEXT("texture"));
+			if (!Texture) continue;
+			auto* Node = Cast<Sample>(AddNode(Sample::StaticClass(), -360, Y));
+			if (!Node) return false;
+			Y += 310;
+			Node->ParameterName = Map.Parameter;
+			Node->Texture = Texture;
+			Node->SamplerType = Map.Sampler;
+			Node->Coordinates.Connect(0, Coordinates);
+			if (bPreview && Map.Property != MP_BaseColor)
+			{
+				auto* Adjusted = ModulatePreviewMap(Material, Map.Property, Node);
+				if (!Adjusted || !Editor::ConnectMaterialProperty(Adjusted, TEXT(""), Map.Property)) return false;
+			}
+			else if (!Editor::ConnectMaterialProperty(Node, Map.Compression == TC_Grayscale ? TEXT("R") : TEXT("RGB"), Map.Property))
+				return false;
+		}
+		if (!bPreview && FApp::CanEverRender())
 		{
 			const TArray<FString> Errors = Editor::RecompileMaterial(Material);
 			if (!Errors.IsEmpty())
@@ -473,20 +560,41 @@ namespace ComfyEditorPrivate
 		}
 		else
 		{
-			// The commandlet can build and validate the graph without a shader compiler.
+			// The preview can compile asynchronously. Commandlets can validate the graph without a renderer.
 			Material->PostEditChange();
 		}
 		return true;
 	}
 
 	static TArray<UObject*> ImportTatami(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
-		const FComfyMaterialOptions* Options, FString& OutError, bool bSave)
+		const FComfyMaterialOptions* Options, FString& OutError, bool bSave, const TSet<FString>* SelectedOutputs = nullptr)
 	{
 		OutError.Reset();
 		if (!Job || !Job->Succeeded())
 		{
 			OutError = TEXT("Tatami needs a successful job with downloaded maps.");
 			return {};
+		}
+		if (SelectedOutputs)
+		{
+			if (SelectedOutputs->IsEmpty())
+			{
+				OutError = TEXT("Select at least one Tatami output to import.");
+				return {};
+			}
+			for (const FString& Name : *SelectedOutputs)
+			{
+				if (!Algo::AnyOf(TatamiMaps, [&](const FTatamiMap& Map) { return Name == Map.Output; }))
+				{
+					OutError = FString::Printf(TEXT("Unknown Tatami output '%s'."), *Name);
+					return {};
+				}
+			}
+			if (Options && SelectedOutputs->Num() == 1 && SelectedOutputs->Contains(TEXT("height")))
+			{
+				OutError = TEXT("Import height as a texture or select another map for parallax.");
+				return {};
+			}
 		}
 		const FString Folder = ResolveDestination(DestinationPath);
 		if (!FPackageName::IsValidLongPackageName(Folder / TEXT("Tatami")))
@@ -497,31 +605,38 @@ namespace ComfyEditorPrivate
 
 		// Decode and check the entire set before creating any package. Use the PNG samples
 		// directly, bypassing automatic normal detection, color conversion and retiling.
-		TArray<FImage> Images;
-		TArray<const FComfyOutputFile*> Files;
+		struct FMapInput
+		{
+			const FTatamiMap* Map;
+			const FComfyOutputFile* File;
+			FImage Image;
+		};
+		TArray<FMapInput> Inputs;
 		for (const FTatamiMap& Map : TatamiMaps)
 		{
+			if (SelectedOutputs && !SelectedOutputs->Contains(Map.Output)) continue;
 			const FComfyOutputFile* Found = nullptr;
 			for (const FComfyOutputFile& File : Job->Outputs)
 			{
 				if (!MatchesMap(File, Map)) continue;
-				if (Found || Files.Contains(&File))
+				// A conflicting name and role must not slip through just because the other map is off.
+				if (Found || Algo::AnyOf(TatamiMaps, [&](const FTatamiMap& Other) { return &Other != &Map && MatchesMap(File, Other); }))
 				{
 					OutError = FString::Printf(TEXT("Ambiguous Tatami output for %s. Use one set of maps per run."), Map.Output);
 					return {};
 				}
 				Found = &File;
 			}
-			if (!Found && Map.bSource) continue;
+			if (!Found && Map.bSource && !SelectedOutputs) continue;
 			FImage Image;
 			if (!Found || !FImageUtils::LoadImage(*Found->LocalPath, Image) || Image.NumSlices != 1)
 			{
 				OutError = FString::Printf(TEXT("Missing or unreadable Tatami %s image."), Map.Output);
 				return {};
 			}
-			if (!Map.bSource && !Images.IsEmpty() && (Image.SizeX != Images[0].SizeX || Image.SizeY != Images[0].SizeY))
+			if (!Map.bSource && !Inputs.IsEmpty() && (Image.SizeX != Inputs[0].Image.SizeX || Image.SizeY != Inputs[0].Image.SizeY))
 			{
-				OutError = FString::Printf(TEXT("Tatami %s dimensions do not match base color."), Map.Output);
+				OutError = FString::Printf(TEXT("Tatami %s dimensions do not match %s."), Map.Output, Inputs[0].Map->Output);
 				return {};
 			}
 			if (Map.IsHeight() && Image.Format != ERawImageFormat::G16)
@@ -529,8 +644,7 @@ namespace ComfyEditorPrivate
 				OutError = TEXT("Tatami height must be a 16-bit grayscale image. Check the Save Image Advanced node.");
 				return {};
 			}
-			Files.Add(Found);
-			Images.Add(MoveTemp(Image));
+			Inputs.Add({ &Map, Found, MoveTemp(Image) });
 		}
 
 		const FString Base = UComfyEditorLibrary::MakeAssetName(TEXT(""), MaterialName.IsEmpty() ? Job->Title : MaterialName);
@@ -564,14 +678,14 @@ namespace ComfyEditorPrivate
 			return Asset;
 		};
 
-		TArray<UTexture2D*> Textures;
-		for (int32 Index = 0; Index < Images.Num(); ++Index)
+		TMap<FString, UTexture2D*> Textures;
+		for (const FMapInput& Input : Inputs)
 		{
-			const FTatamiMap& Map = TatamiMaps[Index];
+			const FTatamiMap& Map = *Input.Map;
 			auto* Texture = Cast<UTexture2D>(NewAsset(UTexture2D::StaticClass(), TEXT("T_") + Base + TEXT("_") + Map.Parameter));
 			if (!Texture) return {};
 			Texture->PreEditChange(nullptr);
-			Texture->Source.Init(Images[Index]);
+			Texture->Source.Init(Input.Image);
 			Texture->SRGB = Map.Sampler == SAMPLERTYPE_Color;
 			Texture->CompressionSettings = Map.Compression;
 			if (Map.Compression == TC_Normalmap)
@@ -581,10 +695,10 @@ namespace ComfyEditorPrivate
 				// the source PNG intact. Map names alone do not specify a convention.
 				Texture->bFlipGreenChannel = HasTatamiSource(*Job);
 			}
-			if (Texture->AssetImportData) Texture->AssetImportData->Update(Files[Index]->LocalPath);
+			if (Texture->AssetImportData) Texture->AssetImportData->Update(Input.File->LocalPath);
 			Texture->PostEditChange();
 			AttachProvenance(Texture, Job, Map.Output);
-			Textures.Add(Texture);
+			Textures.Add(Map.Output, Texture);
 		}
 
 		UMaterialInstanceConstant* Instance = nullptr;
@@ -647,6 +761,12 @@ TArray<UObject*> UComfyEditorLibrary::ImportTatamiMaterial(UComfyJob* Job, const
 	const FComfyMaterialOptions& Options, FString& OutError, bool bSave)
 {
 	return ComfyEditorPrivate::ImportTatami(Job, DestinationPath, MaterialName, &Options, OutError, bSave);
+}
+
+TArray<UObject*> UComfyEditorLibrary::ImportTatamiSelection(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
+	const TSet<FString>& SelectedOutputs, const FComfyMaterialOptions* Options, FString& OutError, bool bSave)
+{
+	return ComfyEditorPrivate::ImportTatami(Job, DestinationPath, MaterialName, Options, OutError, bSave, &SelectedOutputs);
 }
 
 TArray<UObject*> UComfyEditorLibrary::ImportJobOutputs(UComfyJob* Job, const FString& DestinationPath, bool bSave)

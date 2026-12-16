@@ -1,6 +1,7 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "SComfyRunView.h"
+#include "ComfyTextureState.h"
 #include "ComfyEditorStyle.h"
 #include "ComfyJob.h"
 #include "ComfySubsystem.h"
@@ -118,6 +119,7 @@ void SComfyRunView::Tick(const FGeometry& Geometry, const double CurrentTime, co
 
 void SComfyRunView::ShowHome(EHomePage Page)
 {
+	if (IsTextureGenerator() && !Generator->bText) Generator->Image = InputValues.FindRef(TEXT("image"));
 	HomePage = Page;
 	MainSwitcher->SetActiveWidgetIndex(0);
 	HomeQuery.Reset();
@@ -323,7 +325,8 @@ TSharedRef<SWidget> SComfyRunView::WorkflowCover(UComfyWorkflow* Workflow)
 		{
 			if (Weak.IsValid())
 			{
-				if (SelectedWorkflow == Weak) MainSwitcher->SetActiveWidgetIndex(1);
+				if (SelectedWorkflow == Weak && IsTatamiForm()) ShowGenerator();
+				else if (SelectedWorkflow == Weak) MainSwitcher->SetActiveWidgetIndex(1);
 				else SelectWorkflow(Weak.Get());
 			}
 			return FReply::Handled();
@@ -349,7 +352,7 @@ TSharedRef<SWidget> SComfyRunView::RunShortcut(UComfyJob* Job)
 					[
 						SNew(SImage).Image_Lambda([this,Weak]()
 						{
-							if (const FSlateBrush* Preview = GetJobBrush(Weak.Get())) return Preview;
+							if (const FSlateBrush* Preview = GetJobBrush(Weak.Get(), FString(), true)) return Preview;
 							return Theme().GetBrush("Comfy.Icon.Recents");
 						})
 					]
@@ -459,16 +462,16 @@ bool SComfyRunView::AddMaterialTemplates()
 		const FText Description = bText
 			? LOCTEXT("TextDescription","Create a seamless texture and five PBR maps from a prompt.")
 			: LOCTEXT("ImageDescription","Turn a top-down texture image into five PBR maps.");
-		const FText Hint = LOCTEXT("TatamiMaps","Open the Run form for base color, normal, height, roughness and ambient occlusion.");
+		const FText Hint = LOCTEXT("TatamiMaps","Open Texture Generator for base color, normal, height, roughness and ambient occlusion.");
 		if (!HomeQuery.IsEmpty() && !Name.ToString().Contains(HomeQuery) && !Description.ToString().Contains(HomeQuery)
-			&& !Id.Contains(HomeQuery) && !FString(TEXT("Comfy Tatami PBR base color normal roughness height ambient occlusion")).Contains(HomeQuery)) continue;
+			&& !Id.Contains(HomeQuery) && !FString(TEXT("Texture Generator Comfy Tatami PBR base color normal roughness height ambient occlusion")).Contains(HomeQuery)) continue;
 		const auto* Match = Workflows.FindByPredicate([&Id](const TWeakObjectPtr<UComfyWorkflow>& Item) { return TatamiId(Item.Get()) == Id; });
 		const TWeakObjectPtr<UComfyWorkflow> Native = Match ? *Match : nullptr;
 		const auto Open = [this, Id]() { OnOpenTemplate.ExecuteIfBound(Id); return FReply::Handled(); };
 		const auto Form = [this, Native, Open]()
 		{
 			if (!Native.IsValid()) return Open();
-			if (SelectedWorkflow == Native) MainSwitcher->SetActiveWidgetIndex(1);
+			if (SelectedWorkflow == Native) ShowGenerator();
 			else SelectWorkflow(Native.Get());
 			return FReply::Handled();
 		};

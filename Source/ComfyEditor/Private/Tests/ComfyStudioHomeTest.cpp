@@ -75,8 +75,16 @@ bool FComfyStudioHomeTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("Native form visible"), View->IsHome());
 		TestEqual(TEXT("Native template"), Selected->GetDisplayNameString(), Card.ToString());
 		TestTrue(TEXT("Template retains the original Graph layout"), !Selected->UiGraphJson.IsEmpty());
-		TestTrue(TEXT("Five-map material option"), Find(View, TEXT("STextBlock"), NSLOCTEXT("ComfyRunView","TatamiMaterial","Create a PBR material from all five maps")).IsValid());
-		if (!Click(NSLOCTEXT("ComfyRunView", "BackHome", "Back to home"))) return false;
+		TestTrue(TEXT("Texture Generator shown"), View->IsTextureGenerator());
+		for (const TCHAR* Field : { TEXT("Texture Generator"), TEXT("Seamless"), TEXT("Base color"), TEXT("Normal"), TEXT("Height"),
+			TEXT("Roughness"), TEXT("Ambient occlusion"), TEXT("Make material"), TEXT("Examples") })
+			TestTrue(Field, Find(View, TEXT("STextBlock"), FText::FromString(Field)).IsValid());
+		TestEqual(TEXT("Prompt only shown for text"), Find(View, TEXT("SMultiLineEditableTextBox")).IsValid(), bText);
+		TestEqual(TEXT("Drop target only for image"), Find(View, TEXT("SDropTarget")).IsValid(), !bText);
+		if (!Click(FText::FromString(bText ? TEXT("Image") : TEXT("Text")))) return false;
+		TestTrue(TEXT("Switching source changes the template"), View->GetSelectedWorkflow() != Selected);
+		TestTrue(TEXT("Source switch stays in generator"), View->IsTextureGenerator());
+		if (!Click(FText::FromString(TEXT("All apps")))) return false;
 	}
 	Search->SetText(FText::FromString(TEXT("____nonexistent____")));
 	TestFalse(TEXT("Search hides non-matches"), Find(View, TEXT("SButton"), Name).IsValid());
@@ -86,7 +94,8 @@ bool FComfyStudioHomeTest::RunTest(const FString& Parameters)
 	if (!Click(NSLOCTEXT("ComfyRunView", "BackHome", "Back to home"))) return false;
 	TestTrue(TEXT("Home clears search"), Search->GetText().IsEmpty());
 	if (!Click(NSLOCTEXT("ComfyHome", "Recents", "Recents"))) return false;
-	TestFalse(TEXT("Recents omits unused templates"), Find(View, TEXT("SButton"), FromImage).IsValid());
+	// A real project can have a result with the same title as a starter.
+	TestFalse(TEXT("Recents omits template cards"), Find(View, TEXT("SButton"), NSLOCTEXT("ComfyHome", "OpenGraph", "Open in Graph")).IsValid());
 	if (!Click(NSLOCTEXT("ComfyHome", "Templates", "Templates"))) return false;
 	TestTrue(TEXT("Templates includes Tatami"), Find(View, TEXT("SButton"), FromImage).IsValid());
 	TestTrue(TEXT("Templates retains the original starters"), Find(View, TEXT("SButton"), Name).IsValid());

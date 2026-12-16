@@ -92,6 +92,15 @@ public:
 		const FComfyMaterialOptions& Options, FString& OutError, bool bSave = true);
 
 	/**
+	 * Import exactly the outputs selected for a Texture Generator run. Every selected key
+	 * (basecolor, normal, roughness, ao, height or texture) must resolve to one downloaded image.
+	 * Pass nullptr for textures only. With material options, the instance and parent come first.
+	 * The source texture can supply base color. Height alone is a texture-only export.
+	 */
+	static TArray<UObject*> ImportTatamiSelection(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
+		const TSet<FString>& SelectedOutputs, const FComfyMaterialOptions* Options, FString& OutError, bool bSave = true);
+
+	/**
 	 * Build a material instance from a texture job: optionally make the image tileable and
 	 * derive a normal map, import both, and create an instance of the plugin's PBR material.
 	 * Tatami jobs use their five original maps and a dedicated material with adjustable relief.
