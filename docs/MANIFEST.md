@@ -6,6 +6,8 @@ When a ComfyUI canvas and API graph arrive together, the importer reads the canv
 
 ## Example bundle
 
+For a complete example with multiple outputs, see [how we converted both Tatami workflows](TATAMI_WORKFLOWS.md). This small example exposes one file input and one saved image.
+
 ```json
 {
   "comfy_interface": {

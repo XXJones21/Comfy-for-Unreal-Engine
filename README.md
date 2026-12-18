@@ -10,7 +10,7 @@ Turn a description or a photo into a material you can drag onto a mesh in Unreal
 
 You'll need one [backend](#choose-a-backend) to generate content. Use **ComfyUI** (Comfy Desktop, Portable or a serverless deployment) or **Comfy Cloud** for workflows. For single-model generation only, you can also use **Comfy Router**.
 
-1. Open [GitHub Releases](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases) and download **`ComfyUnreal-0.2.0-UE5.9-Win64.zip`** under **Assets**.
+1. Download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0).
 2. Close Unreal and extract the ZIP. Copy the entire `ComfyUnreal` folder into your project's `Plugins` folder. Create `Plugins` if needed.
 3. Check that the file is at `YourProject/Plugins/ComfyUnreal/ComfyUnreal.uplugin`. Open the project, enable **Comfy for Unreal** in **Edit → Plugins** and restart if prompted.
 4. Click **Comfy** in the level editor toolbar to open Comfy Studio.
@@ -22,7 +22,7 @@ The ZIP is built for UE 5.9 Win64, build `61469031`. If your editor reports a ve
 - **Comfy Cloud** uses credits and skips the local model downloads. On Home, click **Log in**, sign in and choose **Back to Studio**. Then select **Comfy Cloud** in the sidebar.
 - **ComfyUI on your computer** — Start ComfyUI with Comfy Desktop or Portable. Select **Desktop** in Studio and click **Check** or **Retry**.
 - **Serverless ComfyUI** — [Set up a backend profile](docs/INTEGRATIONS.md#choose-a-profile) with your deployment URL and API key, then select it in Studio.
-- **Comfy Router** — [Add your Comfy API key](docs/user/get-started.mdx#connect-a-backend) and select **Comfy Router** to run a single model. Tatami requires a workflow backend.
+- **Comfy Router** — [Configure an API key](docs/INTEGRATIONS.md#choose-a-profile) and use **Run Comfy Router Model** in Blueprint or `RunRouterModel` through Unreal MCP. For Tatami, choose one of the workflow backends above.
 
 ## Create a material with Comfy Tatami
 
@@ -45,10 +45,17 @@ Leave **Seamless** and all five maps on. Check the selected service at the botto
 
 When the preview appears, set **Repeat** to **2×** to check the seams. Click **Show assets** and drag the material instance (`MI_…`) onto a mesh. With the default settings, you'll find it in `/Game/Comfy/Generated`.
 
+![Texture Generator showing a 4K cobblestone material tiled twice on a cylinder](docs/screenshots/texture-generator-4k.png)
+
+*This saved 4K result came from Comfy Cloud. Desktop is selected for the next run.*
+
+**Stones look too glossy?** Open the new material instance, enable **RoughnessBias** and try `0.1`. You can [tune the individual maps](docs/user/get-started.mdx#adjust-a-tatami-material-in-unreal) without generating them again.
+
 ## Explore more
 
 - [Studio guide](docs/user/get-started.mdx) and [troubleshooting](docs/user/get-started.mdx#troubleshooting)
 - [Bring your own ComfyUI workflow](docs/user/get-started.mdx#add-your-own-workflow)
+- [How we converted Tatami for Unreal](docs/TATAMI_WORKFLOWS.md) · [Text to Material JSON](Resources/Workflows/image_tatami_t2mat.json) · [Image to Material JSON](Resources/Workflows/image_tatami_i2mat.json)
 - [Connect Unreal Canvas](docs/UNREAL_CANVAS.md)
 - [Blueprints, Python, C++ and Unreal MCP](docs/DEVELOPMENT.md)
 - [API keys, workspaces and credit controls](docs/INTEGRATIONS.md#choose-a-profile)

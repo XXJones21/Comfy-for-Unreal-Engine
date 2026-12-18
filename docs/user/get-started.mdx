@@ -13,46 +13,46 @@ If you already have Comfy Studio open, jump to [Texture Generator](#create-a-pbr
 | --- | --- |
 | Unreal Engine | 5.9 |
 | Operating system | Windows. The alpha package is built for Win64 only. |
-| A place to run Workflows | A Comfy account for Comfy Cloud, or Comfy Desktop with a local ComfyUI, or another ComfyUI on your computer or network. |
+| A place to run workflows | Comfy Cloud, a local ComfyUI such as Comfy Desktop or Portable, or a [configured server or deployment](../INTEGRATIONS.md#choose-a-profile). |
 
-Enabling the plugin also enables two Epic plugins it depends on: ToolsetRegistry and Python Editor Script Plugin.
+Enabling Comfy for Unreal also enables Epic's ToolsetRegistry and Python Editor Script Plugin.
 
 The **Graph** view and the Comfy Cloud sign-in use Unreal's embedded web browser.
 
 ## Install the plugin
 
-<Steps>
-  <Step title="Download the compiled plugin">
-    Go to [GitHub Releases](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases). Under **Assets**, download `ComfyUnreal-0.2.0-UE5.9-Win64.zip`. Close Unreal and extract the ZIP.
+1. **Download the compiled plugin**
 
-    This package targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
-  </Step>
-  <Step title="Put the plugin in your project">
-    Copy the whole `ComfyUnreal` folder, including `Content` and `Resources`, into your project's `Plugins` folder. Create `Plugins` if needed. Check that the descriptor is at `YourProject/Plugins/ComfyUnreal/ComfyUnreal.uplugin`.
-  </Step>
-  <Step title="Enable the plugin">
-    Open the project in Unreal Editor 5.9. Select **Edit > Plugins**, search for **Comfy for Unreal**, and make sure it's enabled.
-  </Step>
-  <Step title="Restart the editor">
-    Save your work, then restart Unreal Editor.
-  </Step>
-</Steps>
+   Download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP.
 
-{/* SCREENSHOT: /images/comfy-unreal/plugins-window.png. Shows the Unreal Plugins window filtered to "Comfy for Unreal", with the plugin enabled. Remove the comment markers around the Frame below when the image exists. */}
-{/* <Frame>
-  <img src="/images/comfy-unreal/plugins-window.png" alt="Unreal Plugins window filtered to Comfy for Unreal with the plugin enabled" />
-</Frame> */}
+   This package targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
+
+2. **Put the plugin in your project**
+
+   Copy the whole `ComfyUnreal` folder, including `Content` and `Resources`, into your project's `Plugins` folder. Create `Plugins` if needed. Check that the descriptor is at `YourProject/Plugins/ComfyUnreal/ComfyUnreal.uplugin`.
+
+3. **Enable the plugin**
+
+   Open the project in Unreal Editor 5.9. Select **Edit > Plugins**, search for **Comfy for Unreal**, and make sure it's enabled.
+
+4. **Restart the editor**
+
+   Save your work, then restart Unreal Editor.
 
 ## Open Comfy Studio
 
-- Click the **Comfy** button in the level editor toolbar, or select **Tools > Comfy Studio**.
+Click **Comfy** in the level editor toolbar, or select **Tools > Comfy Studio**.
 
-Comfy Studio has two views. Switch between them with **Run** and **Graph** at the left of the status line.
+Start on **Home**. Choose a material card, browse **Templates**, search **Workflows** or reopen a run in **Recents**. **Create** opens ComfyUI's graph editor.
+
+![Comfy Studio Home with the two Tatami material cards, six starter templates and sidebar navigation](../screenshots/studio-home-ue59.png)
+
+Switch between **Run** and **Graph** at the left of the status line.
 
 | View | What it's for |
 | --- | --- |
 | **Run** | Run a Workflow and bring the results into the project. |
-| **Graph** | Edit graphs in ComfyUI on the active backend, and send them to Unreal. |
+| **Graph** | Edit a graph on Desktop or Comfy Cloud and send it to Unreal. |
 
 On Home, the backend picker and **Settings** are at the bottom of the sidebar. In Texture Generator, choose the backend above **Make material**. Other Run forms and Graph have the picker and **Settings** in the status line.
 
@@ -64,78 +64,70 @@ On Home, the backend picker and **Settings** are at the bottom of the sidebar. I
 | **Check** or **Retry** | Checks that the backend answers and accepts your key. |
 | **Settings** | Opens **Project Settings > Plugins > Comfy**, where the backends are defined. |
 
-{/* SCREENSHOT: /images/comfy-unreal/status-line.png. Shows the Comfy Studio status line with Run | Graph, the backend picker on Comfy Cloud, a green dot, "Connected" with account and credits, and Check and Settings. Remove the comment markers around the Frame below when the image exists. */}
-{/* <Frame>
-  <img src="/images/comfy-unreal/status-line.png" alt="Comfy Studio status line connected to Comfy Cloud, showing the account, free runs and Comfy Credits" />
-</Frame> */}
-
-This page covers **Desktop** and **Comfy Cloud**. **Comfy Router** runs single models through a Comfy API Key and has no graph editor.
+For a single model call with **Comfy Router**, use **Run Comfy Router Model** in Blueprint or `RunRouterModel` through [Unreal MCP](../DEVELOPMENT.md). Router needs an API key. Choose a workflow backend for Studio templates, including Tatami.
 
 ## Connect a backend
 
-Select a backend above **Settings** in the Home sidebar, then follow the tab that matches it. You're connected when the status line reads **Connected**.
+Select a backend above **Settings** in the Home sidebar, then follow the steps for your connection below. You're connected when the status line reads **Connected**.
 
-<Tabs>
-  <Tab title="Comfy Cloud with sign-in">
-    1. On Home, click **Log in** at the bottom of the sidebar. When the sidebar is collapsed, use the arrow entering a door.
-    2. Sign in to Comfy Cloud in the embedded browser. Google and GitHub sign-ins may open a separate window.
-    3. Choose **Back to Studio**. Signing in leaves the current backend selected. Select **Comfy Cloud** above **Settings** to run there.
+### Comfy Cloud with sign-in
 
-    Click **Credits** to refresh your balance. Open the workspace menu below it to switch workspaces or **Log out**. A check marks the current workspace. Save any Cloud graph edits before switching because Cloud reloads the page. Wait for Cloud jobs to finish before changing workspaces or logging out.
+1. On Home, click **Log in** at the bottom of the sidebar. When the sidebar is collapsed, use the arrow entering a door.
+2. Sign in to Comfy Cloud in the embedded browser. Google and GitHub sign-ins may open a separate window.
+3. Choose **Back to Studio**. Signing in leaves the current backend selected. Select **Comfy Cloud** above **Settings** to run there.
 
-    If a control is unavailable, choose **Open Comfy Cloud** to manage the account there. Workspace changes apply to the embedded Cloud session. A configured API key retains its own access after you switch or log out.
+Click **Credits** to refresh your balance. Open the workspace menu below it to switch workspaces or **Log out**. A check marks the current workspace. Save any Cloud graph edits before switching because Cloud reloads the page. Wait for Cloud jobs to finish before changing workspaces or logging out.
 
-    The status line reads **Connected** followed by **Signed in as** your account name, the free runs you have left, and your Comfy Credits. Runs on Comfy Cloud spend free runs or Comfy Credits, and the status line updates after each run.
+If a control is unavailable, choose **Open Comfy Cloud** to manage the account there. Workspace changes apply to the embedded Cloud session. A configured API key retains its own access after you switch or log out.
 
-    Your sign-in is kept between editor sessions. It's stored in your project's `Saved/Comfy/Browser` folder.
+A valid configured API key takes priority over your sign-in. If runs appear in a different workspace, check the key source and **Project ID** in your backend profile.
 
-    <Warning>
-      Runs that use your sign-in go through the Comfy Cloud page inside Comfy Studio. Keep the Comfy Studio tab open until they finish. If you close it, the run fails in Unreal but keeps running on Comfy Cloud, and you can find it in the history in the **Graph** view.
-    </Warning>
+Your sign-in is kept between editor sessions. It's stored in your project's `Saved/Comfy/Browser` folder.
 
-    {/* SCREENSHOT: /images/comfy-unreal/sign-in-card.png. Shows the Run view's "Sign in to Comfy Cloud" card with Sign in, Use an API key instead and Use Comfy Desktop instead. Remove the comment markers around the Frame below when the image exists. */}
-    {/* <Frame>
-      <img src="/images/comfy-unreal/sign-in-card.png" alt="Run view card titled Sign in to Comfy Cloud with Sign in, Use an API key instead and Use Comfy Desktop instead" />
-    </Frame> */}
-  </Tab>
-  <Tab title="Comfy Cloud with a Comfy API Key">
-    A Comfy API Key lets Comfy Studio run on Comfy Cloud without the sign-in page. The same key is used for Comfy Router, Comfy API deployments and Partner Nodes.
+> **Warning**
+>
+> Keep Comfy Studio open during browser-backed runs. Closing the tab interrupts Unreal's connection. A submitted job can keep running on Comfy Cloud. Check its history in **Graph** before starting another run.
 
-    1. Create a key at [platform.comfy.org/profile/api-keys](https://platform.comfy.org/profile/api-keys).
-    2. Open **Editor Preferences > Plugins > Comfy**. On the **Sign in to Comfy Cloud** card, **Use an API key instead** opens this page for you.
-    3. Paste the key into the key field. The key is saved in your own editor preferences, never in the project's config files.
-    4. In the backend picker, select **Comfy Cloud**, then click **Check** or **Retry**.
+### Comfy Cloud with a Comfy API Key
 
-    You can also set the key in an environment variable. Comfy Studio reads the key from the first of these sources that has one:
+An API key lets Studio submit jobs directly to Comfy Cloud. Use a key when the profile specifies a **Project ID**.
 
-    1. The environment variable named on the backend profile (`COMFY_API_KEY` by default).
-    2. `COMFY_CLOUD_API_KEY`, the variable comfy-cli uses.
-    3. A key set for this editor session from Blueprint, Python or C++.
-    4. **Editor Preferences > Plugins > Comfy**.
+1. Create a key at [platform.comfy.org/profile/api-keys](https://platform.comfy.org/profile/api-keys).
+2. Open **Editor Preferences > Plugins > Comfy**. On the **Sign in to Comfy Cloud** card, **Use an API key instead** opens this page for you.
+3. Paste the key into the key field. The key is saved in your own editor preferences, never in the project's config files.
+4. In the backend picker, select **Comfy Cloud**, then click **Check** or **Retry**.
 
-    <Note>
-      An environment variable reaches the editor only if the program that launched the editor started after you set it. After you set or change one, restart that program, or start the editor from a terminal opened after the change.
-    </Note>
+With the default Comfy Cloud profile, Studio uses the first available key in this order.
 
-    If you have both a key and a Comfy Cloud sign-in, Comfy Studio uses the key while Comfy Cloud accepts it, and the sign-in otherwise.
-  </Tab>
-  <Tab title="Comfy Desktop or local ComfyUI">
-    1. Start ComfyUI. In Comfy Desktop, start your local ComfyUI.
-    2. In the backend picker, select **Desktop**.
+1. `COMFY_API_KEY`.
+2. `COMFY_CLOUD_API_KEY`, the variable comfy-cli uses.
+3. A key set for this editor session from Blueprint, Python or C++.
+4. **Editor Preferences > Plugins > Comfy**.
 
-    By default, Studio checks the configured address (`http://127.0.0.1:8188`), ports used by Comfy Desktop, and common local ports including 8188 and 8000. It also checks 8189 when Desktop has a local installation.
+> **Note**
+>
+> An environment variable reaches the editor only if the program that launched the editor started after you set it. After you set or change one, restart that program, or start the editor from a terminal opened after the change.
 
-    The status line reads **Connected** followed by the address it found.
+If you name a dedicated environment variable on a profile, only that variable supplies its key. Custom servers and local API proxies need a dedicated variable for authentication. See [backend profiles](../INTEGRATIONS.md#choose-a-profile) for shared keys on official services.
 
-    To connect to a specific server, open **Settings** on Home. In **Project Settings > Plugins > Comfy**, set the Desktop profile's **Base URL** and disable **Find Local Comfy**.
+If a key is missing or refused, Studio can use your embedded sign-in only on the official Comfy Cloud endpoint with **Project ID** left blank.
 
-    <Note>
-      Project Settings are saved in the project's `Config/DefaultGame.ini`, so a changed URL reaches everyone who shares the project through source control. Comfy API Keys are never saved there.
-    </Note>
+### Comfy Desktop or local ComfyUI
 
-    For a local Workflow with Partner Nodes, connect to a trusted server at a fixed URL. Enable **Send Partner Node Key** on that profile and name a dedicated environment variable containing the key. Local discovery turns off for that profile.
-  </Tab>
-</Tabs>
+1. Start your local ComfyUI server in Desktop or Portable.
+2. In the backend picker, select **Desktop**.
+
+By default, Studio checks the configured address (`http://127.0.0.1:8188`), ports used by Comfy Desktop, and common local ports including 8188 and 8000. It also checks 8189 when Desktop has a local installation.
+
+The status line reads **Connected** followed by the address it found.
+
+To connect to a specific server, open **Settings** on Home. In **Project Settings > Plugins > Comfy**, set the Desktop profile's **Base URL** and disable **Find Local Comfy**.
+
+> **Note**
+>
+> Project Settings are saved in the project's `Config/DefaultGame.ini`, so a changed URL reaches everyone who shares the project through source control. Comfy API Keys are never saved there.
+
+For Partner Nodes on a native local server, use a trusted fixed URL. Enable **Send Partner Node Key** and name a dedicated environment variable containing the key. This turns off local discovery for that profile. Partner Nodes can spend credits even on Desktop.
 
 ## Run a Workflow
 
@@ -148,33 +140,70 @@ For the two material cards, go to [Texture Generator](#create-a-pbr-material-wit
 5. Set **Batch** to the number of runs you want.
 6. Click **Run**.
 
-{/* SCREENSHOT: /images/comfy-unreal/run-view.png. Shows the Run view with a Workflow chosen: the picker, a prompt card, a seed card with Randomize, the IN UNREAL card, Batch and Run. Remove the comment markers around the Frame below when the image exists. */}
-{/* <Frame>
-  <img src="/images/comfy-unreal/run-view.png" alt="Run view with a Workflow chosen: the picker, input cards, the IN UNREAL card, Batch and Run" />
-</Frame> */}
-
 ### Create a PBR material with Comfy Tatami
 
 On **Home**, select **Open in Run** on either Tatami card. Both open **Texture Generator**. Switch between **Text** and **Image** at the top of the form. **All apps** returns to Home.
 
 | Start with | What to do |
 | --- | --- |
-| **Text to Material** | Describe the surface or choose a prompt from **Examples**. Start with **MiniMax H3 Image** at **2K**. Models that support **4K** show a second resolution button. |
-| **Image to Material** | Drop a top-down image onto the form, use **Viewport** to capture a view, or select a 2D texture in the Content Browser and click **Use selection**. The image sets the resolution. |
+| **Text to Material** | Choose **MiniMax H3 Image** at **2K**. Describe the surface or pick a prompt from **Examples**. Compatible models also offer **4K**. |
+| **Image to Material** | Drop a top-down image onto the form, click **Browse...** or **Viewport**, or select a 2D texture in the Content Browser and click **Use selection**. The source image sets the resolution. |
 
-1. For a repeating material, turn on **Seamless** if the model supports it. Choose the maps you need from **Base color**, **Normal**, **Height**, **Roughness** and **Ambient occlusion**.
-2. Open **Unreal import options** to choose the destination or turn off automatic import. With the defaults, Studio creates a material instance, its parent and the requested textures in `/Game/Comfy/Generated`.
-3. Check the backend above **Make material**, then click **Make material**. Cloud uses credits. The displayed estimate is approximate. Partner models can also spend credits when you use Desktop.
-4. Choose a **Mesh** and increase **Repeat** to see where tiles meet. Drag to orbit, scroll to zoom and double-click to reset. Select a map to adjust its preview or open **Details** to see it flat. **Export** saves one file or a ZIP of the original files at full resolution. The 3D preview uses textures up to 2048 pixels.
-5. If you chose manual import, click **Import**. Click **Show assets** to find the instance and drag it onto a mesh. **Apply to selection** replaces every material slot on the selected actors. **Revert** restores their previous assignments.
+For a first text run, try *worn granite cobblestones in cool gray and warm taupe, curved rows with narrow sand-filled joints, moss and small chips along the edges*. The generator adds a top-down view and even lighting to a short description.
 
-**Working from text.** The generator adds the instructions for a flat, top-down view. Describe the material, its colors, the scale of the pattern and signs of wear. Use a fixed **Seed** to compare small changes. You can also pick **Random**, **Increment** or **Decrement**. **Enhance** sends a separate prompt-writing job to Qwen on the selected backend and can use credits.
+1. Turn on **Seamless** for a repeating surface if the model supports it. Leave **Base color**, **Normal**, **Height**, **Roughness** and **Ambient occlusion** on for a full material.
+2. Open **Unreal import options**. By default, Studio imports the maps and creates a parent material and an instance in `/Game/Comfy/Generated`.
+3. Check the backend and click **Make material**. Cloud estimates are approximate. Partner models can spend credits even when you select Desktop. While a job runs, the button changes to **Cancel**.
+4. Choose a **Mesh** and set **Repeat** to **2×** to check the seams. Drag to orbit, scroll to zoom and double-click to reset.
+5. Click **Show assets** and drag the `MI_` instance onto a mesh. **Apply to selection** changes every material slot on the selected actors' mesh components. **Revert** restores those assignments.
 
-**Choosing fewer maps.** Text always saves the source texture. Turn off all five maps for **Make texture**. Image needs at least one map. Choosing only **Height** in Image mode imports a standalone 16-bit texture.
+![Texture Generator with a 4K MiniMax H3 prompt, five maps enabled and cobblestones repeating twice on a cylinder](../screenshots/texture-generator-4k.png)
 
-**Adjusting the material.** Open the material instance to change `Tiling` or `HeightRatio`. Height uses `BumpOffset` for parallax. The mesh geometry stays the same. The bundled Tatami workflows enable **Flip Green Channel** on normal textures for Unreal and preserve the original PNG. For earlier imports, check that setting on the normal texture.
+The example above reopens a saved 4K Comfy Cloud result. The backend picker shows Desktop for the next run.
 
-**Editing a graph.** On Home, **Open in Graph** opens the original template. On a result, **Open in ComfyUI** opens that run's graph. If the upload is unavailable on your current backend, select your source image again. Opening a graph does not start a run.
+#### Inspect and export the maps
+
+Select a material map and toggle **Visible** to compare the surface with and without that map. Normal, height, roughness and ambient occlusion also have percentage controls. Click **Details** to inspect the selected map flat, then **3D preview** to return.
+
+![Details view showing the cobblestone base color and thumbnails for the five material maps and original texture](../screenshots/tatami-base-color.png)
+
+The 3D preview uses textures up to 2048 pixels. **Export** saves a single original file or **All maps (.zip)** at full resolution. Preview changes stay in the viewer.
+
+#### Choose what to generate and import
+
+- **Generate fewer files.** Turn off unneeded maps before running. Text always saves the source texture. Turn off all five maps for **Make texture**. Image needs at least one map. Choosing only **Height** in Image mode imports a standalone 16-bit texture.
+- **Import later.** Under **Unreal import options**, clear **Import results when they finish**. With the result selected, click **Import** when you're ready.
+- **Keep just the textures.** Clear **Create a PBR material from selected maps**. To build the material later, select that result, re-enable the option and click **Import**. Studio uses the maps already downloaded for that job. Changing the generation switches affects the next run.
+
+#### Refine a prompt or open the graph
+
+Use **Fixed** under **Seed** to compare small changes. You can also choose **Random**, **Increment** or **Decrement**. **Enhance** submits a separate prompt-writing job to Qwen on the selected backend and can use credits.
+
+Choose Desktop or Comfy Cloud to inspect the graph. On Home, **Open in Graph** opens the original template. On a result, **Open in ComfyUI** opens the graph for that run, including its saved choices. If the upload is unavailable on the current backend, choose the source image again in **Load Image**. Opening a graph does not start a run.
+
+![ComfyUI embedded in Studio showing the original Tatami template's 2K forest-floor prompt, seamless tiling nodes and sampler](../screenshots/tatami-graph.png)
+
+See [Tatami workflows](../TATAMI_WORKFLOWS.md) for the details behind the two templates.
+
+#### Adjust a Tatami material in Unreal
+
+Click **Show assets** and open the `MI_` material instance. Each imported material has its own `M_` parent. Check a parameter to override it, then save the instance. Clear the checkbox to restore the parent value. Preview adjustments stay in Texture Generator.
+
+**Cobblestones too shiny?** Under **04 Roughness**, leave `RoughnessScale` at `1` and try `RoughnessBias` at `0.1`. A map value of `0.4` becomes `0.5`, giving a more matte finish.
+
+![The imported 4K cobblestones in Unreal’s Material Instance Editor, with Tiling set to 3 and RoughnessBias set to 0.1](../screenshots/material-instance.png)
+
+| Group | What to adjust |
+| --- | --- |
+| 01 UV | `Tiling` at `1` keeps the original scale. Try `2` for twice as many repeats per axis. |
+| 02 Base Color | White `BaseColorTint` and `BaseColorStrength` at `1` preserve the original color. |
+| 03 Normal | Lower `NormalStrength` from `1` to soften bumps. |
+| 04 Roughness | Unreal multiplies by `RoughnessScale` (default `1`), adds `RoughnessBias` (default `0`) and clamps to 0–1. |
+| 05 Ambient Occlusion | Lower `AmbientOcclusionStrength` from `1` to `0` to fade out crevice shading. |
+| 06 Height | `HeightRatio` controls parallax without changing geometry. The default is `0.02`. Set `0` to disable it. |
+| 07 Surface | `Metallic` (default `0`) and `Specular` (default `0.5`) affect the whole surface. Tatami supplies no metallic map. |
+
+Map controls appear only for textures the material uses. Older parents keep their original controls. Import a fresh Tatami material to get the new ones. For older normal textures, check **Flip Green Channel**. The bundled workflows enable it on import and keep the PNG intact.
 
 #### Local models for Tatami
 
@@ -203,7 +232,7 @@ The six other starters use the models listed below. On Desktop, install the file
 
 | Workflow | Makes | Model files to download for a local ComfyUI |
 | --- | --- | --- |
-| **Seamless Texture** | A surface texture from a prompt | FLUX.2 Klein 4B: `flux-2-klein-4b-fp8.safetensors` (3.8 GB), `qwen_3_4b.safetensors` (7.5 GB), `flux2-vae.safetensors` (321 MB) |
+| **Seamless Texture** | A surface texture from a prompt | FLUX.2 Klein 4B uses `flux-2-klein-4b-fp8.safetensors` (3.8 GB), `qwen_3_4b.safetensors` (7.5 GB), `flux2-vae.safetensors` (321 MB) |
 | **Texture Restyle** | A changed copy of a texture, from an instruction | The same files as **Seamless Texture** |
 | **Texture Upscale** | A larger, sharper copy of a texture | `RealESRGAN_x4plus.safetensors` (67 MB) |
 | **Sound Effect** | A sound effect or ambience, up to 47 seconds | `stable-audio-open-1.0.safetensors` (4.9 GB), `t5-base.safetensors` (0.9 GB) |
@@ -216,7 +245,7 @@ If a local model is missing, look for **Download** on its model card. See [A mod
 
 Some Workflows show a **START FROM** row above the cards. Click a button in it, such as **Brick** or **Snow**, to fill the inputs with a working example, then change what you need. Hover a button to see the values it sets.
 
-Each Workflow decides its own input cards. The cards you can see include:
+Each workflow defines its own input cards.
 
 | Input | How to fill it |
 | --- | --- |
@@ -253,14 +282,14 @@ If a run fails, the message above **Run** reads `<Workflow name> failed:` follow
 
 For material previews and **Show assets**, see [Texture Generator](#create-a-pbr-material-with-comfy-tatami). The controls below apply to the other Run forms.
 
-Click a result in the strip to show it in the preview. Image results show the image. Other results show their kind and file name, with a button:
+Click a result in the strip to preview it. For audio and meshes, look for these controls.
 
 - **Play** plays a sound or music result in the editor. Click **Stop** to stop it.
 - **Open mesh** opens a mesh result in the Static Mesh Editor.
 
 If the result isn't imported, these buttons open the file in Windows' default player or 3D viewer instead.
 
-The buttons under the preview work on the selected result:
+The buttons under the preview work on the selected result.
 
 | Button | What it does |
 | --- | --- |
@@ -270,14 +299,9 @@ The buttons under the preview work on the selected result:
 | **Show in Content Browser** | Imports the result if needed and selects its assets in the Content Browser. |
 | **Open in Graph** | Opens the result's Workflow in the **Graph** view. |
 
-{/* SCREENSHOT: /images/comfy-unreal/result-gallery.png. Shows the gallery with a texture result in the preview, the action buttons, and the result strip with one run in progress. Remove the comment markers around the Frame below when the image exists. */}
-{/* <Frame>
-  <img src="/images/comfy-unreal/result-gallery.png" alt="Gallery with a texture result in the preview, the action buttons, and the result strip" />
-</Frame> */}
-
 **Replace on selection** works with materials and static meshes. For a texture result, turn on **Make a material from images** first. You can also undo a replace with `Ctrl+Z`.
 
-Results import as these asset types:
+These results can become Unreal assets.
 
 | Result | Unreal asset |
 | --- | --- |
@@ -287,7 +311,7 @@ Results import as these asset types:
 
 ## Find earlier runs
 
-Choose **Recents** on Home to reopen a result. Texture Generator also shows recent material thumbnails under the preview. Reopening a Text run made in Texture Generator restores the seed used for that result.
+Choose **Recents** on Home to reopen a result. Texture Generator also shows recent material thumbnails under the preview. Reopening a Text run made there restores the model, prompt, resolution, maps and Seamless setting. The saved seed opens in **Fixed** mode.
 
 In other Run forms, a **Project runs** button appears under **Run** after your first job. It shows how many runs the project has and when the last one ran.
 
@@ -296,16 +320,11 @@ In other Run forms, a **Project runs** button appears under **Run** after your f
 
 The list shows the 50 most recent runs. Every run and its output files are kept in your project's `Saved/Comfy/Jobs` folder, so the list survives editor restarts. Review prompts, file paths and identifiers in job records and imported asset metadata before sharing them.
 
-{/* SCREENSHOT: /images/comfy-unreal/project-runs.png. Shows the Project runs list open, with thumbnails, titles and times. Remove the comment markers around the Frame below when the image exists. */}
-{/* <Frame>
-  <img src="/images/comfy-unreal/project-runs.png" alt="Project runs list open, with thumbnails, titles and times" />
-</Frame> */}
-
 ## Add your own Workflow
 
 You can bring a ComfyUI graph into Comfy Studio in two ways. Both create a Comfy Workflow asset that appears under **Project** in the picker.
 
-**From the Graph view:**
+**From the Graph view**
 
 1. Click **Graph** in the status line. The view loads the ComfyUI of the active backend (**Desktop** or **Comfy Cloud**).
 2. Build or open your graph.
@@ -313,14 +332,14 @@ You can bring a ComfyUI graph into Comfy Studio in two ways. Both create a Comfy
 
 The Workflow is saved as a Comfy Workflow asset in `/Game/Comfy/Workflows`.
 
-**From a file:**
+**From a file**
 
 1. In ComfyUI, save your Workflow with **Export (API)**.
 2. In the Content Browser, drag the `.json` file in, or import it.
 
 The Content Browser refuses a regular ComfyUI save (the canvas format) and asks you to use **Export (API)** instead.
 
-Comfy Studio builds the input cards in this order of preference:
+Comfy Studio looks for inputs in this order.
 
 1. The `comfy_interface` manifest or a migrated Unreal workflow.
 2. The inputs chosen in ComfyUI's App Mode, when the Workflow has them.
@@ -330,94 +349,125 @@ See the [workflow manifest guide](../MANIFEST.md) for named inputs, outputs and 
 
 ### The optional ComfyUI extension
 
-The Comfy for Unreal extension for ComfyUI lets a Workflow author choose exactly what Unreal sees. You don't need it to use Comfy Studio. It adds no compute Nodes, so a tagged Workflow still runs unchanged on Comfy Cloud. It adds:
+The optional Comfy for Unreal extension lets workflow authors choose what Unreal sees. It adds these controls to ComfyUI without changing the compute nodes.
 
 - **Comfy for Unreal > Expose input to Unreal...** and **Comfy for Unreal > Tag output for Unreal...** on a Node's right-click menu.
 - A **Send to Unreal** button in ComfyUI's action bar.
 - An **Unreal** sidebar tab that lists the Workflows saved in the ComfyUI server's library. Comfy Studio lists those Workflows under **Server**.
 
-
 ## Use Workflows in Blueprints
 
-The plugin's Blueprint nodes run Workflows while the game runs and load the results as textures and sounds.
+Right-click in an Event Graph, add **Run Comfy Workflow** and select a **Workflow** asset. You can also search by name, such as **Run Text to Material**. The asset defines the input pins. Expand the arrow at the bottom for advanced inputs. **Seed** defaults to `-1` for a new seed each run.
 
-- **Run Comfy Workflow** runs a Workflow on the active backend. Right-click in a graph and type `Run` followed by the Workflow's name, such as **Run Seamless Texture**. The node has one pin for each input, the same inputs as the **Run** view. Pins you don't change keep the Workflow's values. **Seed** pins default to `-1`, a new seed every run.
-- **Comfy Inputs** is a variable type that holds a Workflow's inputs. Pick a Workflow in its **Default Value** and the **Details** panel shows that Workflow's inputs as a form. Connect the variable to the node's **Inputs** pin and leave **Workflow** empty.
-- **Load Texture From Job** and **Load Sound From Job** load a result after **On Completed**.
+The bundled **Text to Material** asset uses MiniMax H3 at 2K with all five maps. Studio builds a separate graph for its model, resolution and map controls. Choosing 4K in Texture Generator leaves the bundled Blueprint workflow at 2K.
 
-A misspelled input name or a value that doesn't fit the input fails the run, and **On Failed** says which input. The older **Run Comfy Workflow (String Map)** node still takes a map of strings.
+**To save a material in the editor**, use an Editor Utility Blueprint. Wire both **On Completed** and **Job** to **Create Material from Job**. Set the destination folder and material name. Handle **On Failed** separately using the job's **Error Message**.
 
-For a complete example, see [Tutorial: generate a texture when the player steps on a pad](./tutorial-texture-pad.mdx).
+![Blueprint example connecting Generate Cobblestone to Run Text to Material and passing On Completed and Job to Create Material from Job](../screenshots/blueprint-tatami.png)
+
+**To use a result during play**, call **Load Texture From Job** or **Load Sound From Job** after **On Completed**. Use `basecolor` for Tatami or `albedo` for Seamless Texture. Clear **sRGB** for normal maps and masks. The runtime sound loader expects 16-bit PCM WAV. Try [generating a texture when the player steps on a pad](./tutorial-texture-pad.mdx).
+
+**To reuse a set of inputs**, create a **Comfy Inputs** variable. Choose its workflow under **Default Value**, then edit the form in **Details**. Connect the variable to **Inputs** on **Run Comfy Workflow** and leave **Workflow** empty. The older **Run Comfy Workflow (String Map)** node still accepts a map of strings.
 
 ## Troubleshooting
 
-<AccordionGroup>
-  <Accordion title="The Run view shows &quot;Desktop is offline&quot;">
-    Comfy Studio found no ComfyUI for the **Desktop** backend. The card says why, based on what Comfy Desktop has installed, and its tooltip lists the addresses it tried.
+<details>
+<summary>The Run view shows "Desktop is offline"</summary>
 
-    | Card text starts with | What to do |
-    | --- | --- |
-    | **Comfy Desktop is installed, but it only has Comfy Cloud.** | Add a local ComfyUI in Comfy Desktop, or click **Use Comfy Cloud**. |
-    | **Start ComfyUI in Comfy Desktop, then choose Retry.** | Start it in Comfy Desktop, then click **Retry** in the status line. |
-    | **Run workflows on your own GPU with Comfy Desktop, or on Comfy Cloud from any computer.** | Comfy Studio didn't find Comfy Desktop. Click **Get Comfy Desktop**, or **Use Comfy Cloud**. |
+Comfy Studio found no ComfyUI for the **Desktop** backend. The card says why, based on what Comfy Desktop has installed, and its tooltip lists the addresses it tried.
 
-    If your ComfyUI runs on another address, click **Connect to a URL...** and change the **Desktop** backend's URL in **Project Settings > Plugins > Comfy**.
-  </Accordion>
-  <Accordion title="The Run view shows &quot;Sign in to Comfy Cloud&quot;">
-    Comfy Cloud is the active backend and Comfy Studio has no Comfy API Key and no sign-in.
+| Card text starts with | What to do |
+| --- | --- |
+| **Comfy Desktop is installed, but it only has Comfy Cloud.** | Add a local ComfyUI in Comfy Desktop, or click **Use Comfy Cloud**. |
+| **Start ComfyUI in Comfy Desktop, then choose Retry.** | Start it in Comfy Desktop, then click **Retry** in the status line. |
+| **Run workflows on your own GPU with Comfy Desktop, or on Comfy Cloud from any computer.** | Comfy Studio didn't find Comfy Desktop. Click **Get Comfy Desktop**, or **Use Comfy Cloud**. |
 
-    - Click **Sign in** and sign in on the Comfy Cloud page in the **Graph** view.
-    - Click **Use an API key instead** to open **Editor Preferences > Plugins > Comfy** and paste a key.
-    - Click **Use Comfy Desktop instead** to switch to the **Desktop** backend.
-  </Accordion>
-  <Accordion title="The Run view shows &quot;Comfy Cloud refused your API key&quot;">
-    Comfy Cloud rejected the key, and you aren't signed in. The card says where the key came from:
+If your ComfyUI runs on another address, click **Connect to a URL...** and change the **Desktop** backend's URL in **Project Settings > Plugins > Comfy**.
 
-    - **An environment variable:** the variable may hold an old or revoked key. Change or remove it, then restart Unreal and the program that launches it. Or click **Sign in instead**.
-    - **Editor Preferences:** the key may be old, revoked or mistyped. Click **Replace key** to paste another one, **Remove key** to delete it, or **Sign in instead**.
-    - **This session:** a key set from Blueprint, Python or C++ was refused. Click **Sign in instead**.
+</details>
 
-    Comfy Studio doesn't send a refused key again until the key changes. Hover the card text to see Comfy Cloud's own message.
-  </Accordion>
-  <Accordion title="A notice says &quot;Running with your Comfy sign-in&quot;">
-    Comfy Cloud refused your Comfy API Key, but you're signed in, so Comfy Studio runs with the sign-in and ignores the key. Runs work. To clear the notice, fix or remove the key. If the key is in Editor Preferences, click **Remove key** on the notice.
-  </Accordion>
-  <Accordion title="A notice says &quot;Can't reach&quot; a backend">
-    The active backend didn't answer, and the notice includes the reason. Click **Settings** to check the backend's URL in **Project Settings > Plugins > Comfy**, then click **Retry** in the status line.
-  </Accordion>
-  <Accordion title="I'm out of free runs or Comfy Credits">
-    When you're signed in, the status line shows your free runs left and your Comfy Credits. Check it before you run on Comfy Cloud.
+<details>
+<summary>The Run view shows "Sign in to Comfy Cloud"</summary>
 
-    When a run made with a Comfy API Key fails because the account has no Comfy Credits left, the error reads **out of credits (402). Add credits at platform.comfy.org.**
+Comfy Cloud is the active backend and Comfy Studio has no Comfy API Key and no sign-in.
 
-  </Accordion>
-  <Accordion title="A model card says &quot;Not found on this backend&quot;">
-    The backend doesn't have a model file the Workflow needs. Comfy Studio doesn't swap in another file, because a different model gives wrong results or fails partway through. **Run** stops and lists every missing file with its size, its folder and a download link.
+- Click **Sign in** and sign in on the Comfy Cloud page in the **Graph** view.
+- Click **Use an API key instead** to open **Editor Preferences > Plugins > Comfy** and paste a key.
+- Click **Use Comfy Desktop instead** to switch to the **Desktop** backend.
 
-    1. Click **Download** on the model card.
-    2. Save the file in the folder the card names, under `ComfyUI/models`.
-    3. Click **Retry** in the status line. If the file still isn't listed, restart ComfyUI and click **Retry** again.
+</details>
 
-    You can also select another file in the model card's list if you know it works with the Workflow.
+<details>
+<summary>The Run view shows "Comfy Cloud refused your API key"</summary>
 
-    {/* SCREENSHOT: /images/comfy-unreal/model-missing.png. Shows a model card with the Not found on this backend message and the Download button. Remove the comment markers around the Frame below when the image exists. */}
-    {/* <Frame>
-      <img src="/images/comfy-unreal/model-missing.png" alt="Model card reading Not found on this backend, with a Download button" />
-    </Frame> */}
-  </Accordion>
-  <Accordion title="A Comfy Cloud run failed after I closed Comfy Studio">
-    Runs that use your sign-in need the Comfy Studio tab open. The run keeps going on Comfy Cloud. Open Comfy Studio and find it in the history in the **Graph** view.
-  </Accordion>
-  <Accordion title="The Graph view doesn't show ComfyUI">
-    - If Unreal's embedded web browser isn't available, the **Graph** view says so. Click **Open in browser** to open the same ComfyUI in your web browser.
-    - The **Comfy Router** backend has no graph editor. Switch to **Desktop** or **Comfy Cloud**.
-    - Click **Reload** to load the page again.
-  </Accordion>
-  <Accordion title="Replace on selection does nothing">
-    - Select one or more actors in the level first.
-    - **Replace on selection** works with materials and static meshes. For a texture result, turn on **Make a material from images** and try again.
-  </Accordion>
-</AccordionGroup>
+Check where the card says the rejected key came from.
+
+- For **an environment variable**, update or remove it and restart both Unreal and its launcher.
+- For **Editor Preferences**, choose **Replace key** or **Remove key**.
+- For **this session**, update the key set through Blueprint, Python or C++.
+
+For the default Comfy Cloud profile with no **Project ID**, you can also choose **Sign in instead**.
+
+Comfy Studio doesn't send a refused key again until the key changes. Hover the card text to see Comfy Cloud's own message.
+
+</details>
+
+<details>
+<summary>A notice says "Running with your Comfy sign-in"</summary>
+
+Comfy Cloud refused your Comfy API Key, but you're signed in, so Comfy Studio runs with the sign-in and ignores the key. Runs work. To clear the notice, fix or remove the key. If the key is in Editor Preferences, click **Remove key** on the notice.
+
+</details>
+
+<details>
+<summary>A notice says "Can't reach" a backend</summary>
+
+The active backend didn't answer, and the notice includes the reason. Click **Settings** to check the backend's URL in **Project Settings > Plugins > Comfy**, then click **Retry** in the status line.
+
+</details>
+
+<details>
+<summary>I'm out of free runs or Comfy Credits</summary>
+
+Click **Credits** on Home to refresh the signed-in workspace's balance. A configured key can use a different account.
+
+When a run made with a Comfy API Key fails because the account has no Comfy Credits left, the error reads **out of credits (402). Add credits at platform.comfy.org.**
+
+</details>
+
+<details>
+<summary>A model card says "Not found on this backend"</summary>
+
+Studio couldn't match a required model in the backend's catalog. Check which backend is selected.
+
+- **Desktop** — Use **Download** if the model card offers it. Place the file in the indicated folder under `ComfyUI/models`, then click **Check** or **Retry**. Restart ComfyUI if the file still doesn't appear. For Tatami, see [local model requirements](#local-models-for-tatami).
+- **Hosted workflows** — Choose a compatible file from the model list or use a backend that has the required models. For five known Tatami LoRAs, [standard Comfy Cloud checks availability when you submit](../INTEGRATIONS.md#tatami-on-standard-cloud).
+
+</details>
+
+<details>
+<summary>A Comfy Cloud run failed after I closed Comfy Studio</summary>
+
+Runs that use your sign-in need the Comfy Studio tab open. A submitted job can keep running on Cloud. Check the history in **Graph** before trying again.
+
+</details>
+
+<details>
+<summary>The Graph view doesn't show ComfyUI</summary>
+
+- If Unreal's embedded web browser isn't available, the **Graph** view says so. Click **Open in browser** to open the same ComfyUI in your web browser.
+- Choose **Desktop** or **Comfy Cloud** to edit a graph. Router and deployment profiles have no graph editor.
+- Click **Reload** to load the page again.
+
+</details>
+
+<details>
+<summary>Replace on selection does nothing</summary>
+
+- Select one or more actors in the level first.
+- **Replace on selection** works with materials and static meshes. For a texture result, turn on **Make a material from images** and try again.
+
+</details>
 
 ## Send feedback
 

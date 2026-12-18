@@ -11,6 +11,9 @@ The JSON files are unchanged ComfyUI editor workflows (format 0.4) from
 files that must be available on the backend. This directory contains no model
 weights or sample inputs.
 
+See [how we converted both templates for Unreal](../../docs/TATAMI_WORKFLOWS.md)
+for the executable bundles, their exposed inputs and the verification steps.
+
 The [preview PNGs](../Icons/Tatami/) show the fully rendered sandstone
 (Image to Material) and foliage (Text to Material) spheres. FFmpeg converted
 the 960 × 960 `-1.webp` files from `comfyui_workflow_templates_media_assets_03`

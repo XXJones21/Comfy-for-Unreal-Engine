@@ -1,6 +1,8 @@
 # Run Comfy workflows in Unreal Canvas
 
-**Run Comfy Workflow** is an optional graph node for the web view of Epic’s **Unreal Canvas** in UE 5.9. The node uses the running Unreal Editor’s Comfy workflow library, backend profiles and job history. The integration targets Canvas server 1.1.0 and plugin API 1.83.0. Epic’s separate native Slate graph editor does not load this JavaScript extension.
+**Run Comfy Workflow** adds the running editor’s workflow library, [backend profiles](INTEGRATIONS.md#choose-a-profile) and job history to **Unreal Canvas** in UE 5.9. Look for the node under **Generate** in the Canvas web view. The native Slate graph editor cannot load this JavaScript extension.
+
+Canvas’s built-in **ComfyUI (local)** provider has its own server setting. This extension uses the profiles you configure in Unreal. **Graph** in Comfy Studio opens a separate ComfyUI editor for authoring workflows.
 
 ## Connect once
 
@@ -15,11 +17,17 @@ The editor supplies the extension folder to Canvas through the process-local `ME
 
 1. Open a **Graph** inside Canvas. Right-click an empty area and search for **Run Comfy Workflow**.
 2. Select **Refresh workflows and pins** in the node’s controls. Choose a workflow, for example **Seamless Texture**. The controls and pins now reflect the workflow’s exposed interface.
-3. Choose **Active** to follow the Comfy Studio selection, or pin a named Desktop, Cloud or deployment profile. Router uses single-model calls and is excluded from the workflow picker.
+3. Choose **Active** to follow the Comfy Studio selection, or pin a named Desktop, Cloud or deployment profile. If Studio is set to Router, choose a named workflow profile here. Router handles single-model calls.
 4. Wire values from upstream nodes or enter overrides in the controls. For **Seamless Texture**, enter a surface description and wire the image output to a viewer or a graph output. Click **Run this node**.
 5. Inspect the connected output and the **Comfy job ID** pin. Unreal records the run under `Saved/Comfy/Jobs`. Use Comfy Studio to import the results into the Content Browser.
 
-**Allow credits** starts off. Unreal checks the actual backend and its current node catalog before a no-spend local run. A paid run needs the card’s permission and the backend profile’s permission. Review the selection before enabling it. This setting travels with the saved graph and resets on a backend change, workflow change or refreshed revision. The node refuses live loops. Stopping a run asks the job to cancel. A submitted provider job can still incur charges.
+**Allow credits** starts off. A paid run needs permission from both the node and the backend profile. A local run with spending disabled requires a current node catalog with no paid nodes in the workflow. The node refuses live loops. Stopping a run requests cancellation. A submitted job can still incur charges.
+
+The graph saves this permission. Changing the node’s backend or workflow, or refreshing to a new workflow revision, turns it off again. With **Active**, switching profiles in Studio can change the destination without resetting the checkbox. Pin a profile if the destination matters.
+
+### Example with Tatami
+
+Select **Image to Material** and connect an upstream image file to the image input. Route `basecolor`, `normal`, `roughness`, `ao` and `height` to separate outputs. To turn the maps into a material instance, use the completed job in Studio or pass **Comfy job ID** to `CreateMaterialFromJob` through [Unreal MCP](DEVELOPMENT.md#unreal-mcp). See [the Tatami walkthrough](TATAMI_WORKFLOWS.md) for the map settings.
 
 ## Data and troubleshooting
 
@@ -32,7 +40,7 @@ The editor supplies the extension folder to Canvas through the process-local `ME
 
 ## Developer checks
 
-Run `node --test tools/test_canvas_adapter.mjs` with Node 22.15 or newer. This exercises the shipped module with mock Canvas bindings.
+Run `node --test tools/test_canvas_adapter.mjs` with Node 22.15 or newer. This exercises the shipped module with mock Canvas bindings. The original host check used Canvas server 1.1.0 and the type check used plugin API 1.83.0.
 
 For a disposable project with the plugin built and enabled, run the following from the plugin source directory in PowerShell. Set `UE_ROOT` to your UE 5.9 installation directory and update the project path to match the host.
 

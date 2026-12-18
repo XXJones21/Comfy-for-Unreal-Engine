@@ -15,11 +15,19 @@
 #include "ImageUtils.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionBumpOffset.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionNormalize.h"
+#include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -81,10 +89,24 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	FComfyMaterialOptions Options;
 	Options.Tiling = 3.f;
 	FString Error;
+	auto CheckTextureResources = [this](const TArray<UObject*>& Assets)
+	{
+		if (!FApp::CanEverRender()) return;
+		// Validate before any test-side edits or saves can trigger another build.
+		for (UObject* Asset : Assets)
+		{
+			auto* Texture = Cast<UTexture2D>(Asset);
+			if (!Texture) continue;
+			TestTrue(*FString::Printf(TEXT("%s is ready after import, without a placeholder resource"), *Texture->GetName()),
+				Texture->GetResource() && !Texture->IsDefaultTexture()
+				&& Texture->GetSizeX() == Texture->Source.GetSizeX() && Texture->GetSizeY() == Texture->Source.GetSizeY());
+		}
+	};
 	auto Import = [&]()
 	{
 		auto Result = UComfyEditorLibrary::ImportTatamiMaterial(Job.Get(), Destination, TEXT("Test"), Options, Error, false);
 		Cleanup.Append(Result);
+		CheckTextureResources(Result);
 		return Result;
 	};
 	TestTrue(TEXT("Text template recognized despite missing height"), UComfyEditorLibrary::IsTatamiJob(Job.Get()));
@@ -114,16 +136,72 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	}
 	if (!TestEqual(TEXT("Source distinct from the five maps"), Maps.Num(), 6)) return false;
 
+	auto MatchesScalar = [](UMaterialExpression* Expression, FName Name, FName Group,
+		float Default, float Min, float Max, int32 Priority = 1)
+	{
+		const auto* Node = Cast<UMaterialExpressionScalarParameter>(Expression);
+		return Node && Node->ParameterName == Name && Node->Group == Group && Node->SortPriority == Priority
+			&& Node->DefaultValue == Default && Node->SliderMin == Min && Node->SliderMax == Max;
+	};
+	// Follow actual input connections so an exposed but disconnected control fails this test.
+	auto AdjustedSample = [&](UMaterial* Parent, EMaterialProperty Property) -> Sample*
+	{
+		UMaterialExpression* Output = Editor::GetMaterialPropertyInputNode(Parent, Property);
+		if (Property == MP_BaseColor)
+		{
+			auto* Product = Cast<UMaterialExpressionMultiply>(Output);
+			auto* ColorProduct = Product ? Cast<UMaterialExpressionMultiply>(Product->A.Expression) : nullptr;
+			auto* Tint = ColorProduct ? Cast<UMaterialExpressionVectorParameter>(ColorProduct->B.Expression) : nullptr;
+			auto* Node = ColorProduct ? Cast<Sample>(ColorProduct->A.Expression) : nullptr;
+			if (!Node || !Tint || ColorProduct->A.OutputIndex != 0 || ColorProduct->B.OutputIndex != 0
+				|| Tint->ParameterName != TEXT("BaseColorTint") || Tint->DefaultValue != FLinearColor::White
+				|| Tint->Group != Node->Group || Tint->SortPriority != 1
+				|| !MatchesScalar(Product->B.Expression, TEXT("BaseColorStrength"), Node->Group, 1.f, 0.f, 2.f, 2)) return nullptr;
+			return Node;
+		}
+		if (Property == MP_Normal)
+		{
+			auto* Unit = Cast<UMaterialExpressionNormalize>(Output);
+			auto* Product = Unit ? Cast<UMaterialExpressionMultiply>(Unit->VectorInput.Expression) : nullptr;
+			auto* Factors = Product ? Cast<UMaterialExpressionLinearInterpolate>(Product->B.Expression) : nullptr;
+			auto* Axis = Factors ? Cast<UMaterialExpressionConstant3Vector>(Factors->A.Expression) : nullptr;
+			auto* Node = Product ? Cast<Sample>(Product->A.Expression) : nullptr;
+			if (!Node || !Axis || Product->A.OutputIndex != 0 || Axis->Constant != FLinearColor(0.f, 0.f, 1.f)
+				|| Factors->B.Expression || Factors->ConstB != 1.f
+				|| !MatchesScalar(Factors->Alpha.Expression, TEXT("NormalStrength"), Node->Group, 1.f, 0.f, 2.f)) return nullptr;
+			return Node;
+		}
+		auto* Clamped = Cast<UMaterialExpressionSaturate>(Output);
+		if (!Clamped) return nullptr;
+		if (Property == MP_Roughness)
+		{
+			auto* Sum = Cast<UMaterialExpressionAdd>(Clamped->Input.Expression);
+			auto* Product = Sum ? Cast<UMaterialExpressionMultiply>(Sum->A.Expression) : nullptr;
+			auto* Node = Product ? Cast<Sample>(Product->A.Expression) : nullptr;
+			if (!Node || Product->A.OutputIndex != 1
+				|| !MatchesScalar(Product->B.Expression, TEXT("RoughnessScale"), Node->Group, 1.f, 0.f, 2.f)
+				|| !MatchesScalar(Sum->B.Expression, TEXT("RoughnessBias"), Node->Group, 0.f, -1.f, 1.f, 2)) return nullptr;
+			return Node;
+		}
+		auto* Blend = Cast<UMaterialExpressionLinearInterpolate>(Clamped->Input.Expression);
+		auto* Node = Blend ? Cast<Sample>(Blend->B.Expression) : nullptr;
+		if (!Node || Blend->A.Expression || Blend->ConstA != 1.f || Blend->B.OutputIndex != 1
+			|| !MatchesScalar(Blend->Alpha.Expression, TEXT("AmbientOcclusionStrength"), Node->Group, 1.f, 0.f, 1.f)) return nullptr;
+		return Node;
+	};
+	TestTrue(TEXT("Surface defaults match Unreal's unconnected metallic and specular pins"),
+		MatchesScalar(Editor::GetMaterialPropertyInputNode(Material, MP_Metallic), TEXT("Metallic"), TEXT("07 Surface"), 0.f, 0.f, 1.f, 0)
+		&& MatchesScalar(Editor::GetMaterialPropertyInputNode(Material, MP_Specular), TEXT("Specular"), TEXT("07 Surface"), 0.5f, 0.f, 1.f));
 	UMaterialExpressionBumpOffset* Offset = nullptr;
 	auto CheckProperty = [&](EMaterialProperty Property, const TCHAR* Role, const TCHAR* Parameter,
 		TextureCompressionSettings Compression, EMaterialSamplerType Sampler)
 	{
 		auto* Texture = Maps.FindRef(Role);
-		auto* Node = Cast<Sample>(Editor::GetMaterialPropertyInputNode(Material, Property));
+		auto* Node = AdjustedSample(Material, Property);
 		if (!Texture || !Node || Node->ParameterName != FName(Parameter) || Node->Texture != Texture
 			|| Texture->CompressionSettings != Compression || Node->SamplerType != Sampler
 			|| Texture->SRGB != (Sampler == SAMPLERTYPE_Color)) return false;
-		if (Editor::GetMaterialPropertyInputNodeOutputName(Material, Property) != (Compression == TC_Grayscale ? TEXT("R") : TEXT("RGB"))) return false;
+		if (Node->Group.IsNone() || Node->SortPriority != 0) return false;
 		if (!Offset) Offset = Cast<UMaterialExpressionBumpOffset>(Node->Coordinates.Expression);
 		return Offset && Node->Coordinates.Expression == Offset;
 	};
@@ -138,9 +216,28 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 		HeightNode && HeightTexture && HeightNode->Texture == HeightTexture && Offset->Height.OutputIndex == 1
 		&& HeightNode->Coordinates.Expression == Offset->Coordinate.Expression
 		&& Cast<UMaterialExpressionMultiply>(Offset->Coordinate.Expression) && HeightNode->SamplerType == SAMPLERTYPE_LinearGrayscale);
-	auto* Ratio = Cast<UMaterialExpressionScalarParameter>(Offset->HeightRatioInput.Expression);
-	TestTrue(TEXT("Relief adjustable without geometry displacement"), Ratio && Ratio->ParameterName == TEXT("HeightRatio")
-		&& Ratio->DefaultValue > 0.f && !Editor::GetMaterialPropertyInputNode(Material, MP_WorldPositionOffset));
+	auto* Scale = Cast<UMaterialExpressionMultiply>(Offset->Coordinate.Expression);
+	TestTrue(TEXT("Shared UV scale is adjustable per instance"), Scale && Cast<UMaterialExpressionTextureCoordinate>(Scale->A.Expression)
+		&& MatchesScalar(Scale->B.Expression, TEXT("Tiling"), TEXT("01 UV"), 1.f, 0.01f, 16.f, 0));
+	TestTrue(TEXT("Relief adjustable without geometry displacement"), HeightNode && HeightNode->Group == TEXT("06 Height")
+		&& MatchesScalar(Offset->HeightRatioInput.Expression, TEXT("HeightRatio"), HeightNode->Group, 0.02f, 0.f, 0.08f)
+		&& !Editor::GetMaterialPropertyInputNode(Material, MP_WorldPositionOffset));
+
+	TStrongObjectPtr<UMaterialInstanceConstant> Sibling(NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient));
+	Sibling->SetParentEditorOnly(Material);
+	Editor::UpdateMaterialInstance(Sibling.Get());
+	const FLinearColor Tint(0.8f, 0.5f, 0.25f);
+	TestTrue(TEXT("Instance accepts independent tint and roughness overrides"),
+		Editor::SetMaterialInstanceVectorParameterValue(Instance, TEXT("BaseColorTint"), Tint)
+		&& Editor::SetMaterialInstanceScalarParameterValue(Instance, TEXT("RoughnessBias"), -0.25f));
+	Editor::UpdateMaterialInstance(Instance);
+	TestTrue(TEXT("An edited instance retains its overrides"),
+		Editor::GetMaterialInstanceVectorParameterValue(Instance, TEXT("BaseColorTint")) == Tint
+		&& Editor::GetMaterialInstanceScalarParameterValue(Instance, TEXT("RoughnessBias")) == -0.25f);
+	TestTrue(TEXT("Sibling still uses the same parent's defaults"),
+		Editor::GetMaterialInstanceVectorParameterValue(Sibling.Get(), TEXT("BaseColorTint")) == FLinearColor::White
+		&& Editor::GetMaterialInstanceScalarParameterValue(Sibling.Get(), TEXT("RoughnessBias")) == 0.f
+		&& Editor::GetMaterialInstanceScalarParameterValue(Sibling.Get(), TEXT("Tiling")) == 1.f);
 	FImage Recovered;
 	TestTrue(TEXT("All 64 distinct 16-bit values survive PNG decode and texture creation"),
 		HeightTexture && !HeightTexture->SRGB && HeightTexture->CompressionSettings == TC_Grayscale
@@ -173,6 +270,7 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 		auto Result = UComfyEditorLibrary::ImportTatamiSelection(Job.Get(), Destination, TEXT("Selected"), Keys,
 			bMaterial ? &Options : nullptr, Error, false);
 		Cleanup.Append(Result);
+		CheckTextureResources(Result);
 		return Result;
 	};
 	TestTrue(TEXT("Explicit selection cannot be empty"), ImportSelected({}, false).IsEmpty() && !Error.IsEmpty());
@@ -192,8 +290,8 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	const auto Partial = ImportSelected({ TEXT("texture"), TEXT("normal") }, true);
 	if (!TestEqual(TEXT("Normal and source create only the two selected textures and a material pair"), Partial.Num(), 4)) return false;
 	auto* PartialParent = Cast<UMaterial>(Partial[1]);
-	auto* Fallback = Cast<Sample>(Editor::GetMaterialPropertyInputNode(PartialParent, MP_BaseColor));
-	auto* Normal = Cast<Sample>(Editor::GetMaterialPropertyInputNode(PartialParent, MP_Normal));
+	auto* Fallback = AdjustedSample(PartialParent, MP_BaseColor);
+	auto* Normal = AdjustedSample(PartialParent, MP_Normal);
 	TestTrue(TEXT("Missing base color samples the source without relabeling the asset"),
 		Fallback && Fallback->Texture == Partial[3] && Fallback->ParameterName == TEXT("BaseColor")
 		&& UComfyEditorLibrary::GetProvenance(Partial[3]) && UComfyEditorLibrary::GetProvenance(Partial[3])->OutputName == TEXT("texture"));
@@ -206,20 +304,39 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 
 	const auto OnlySource = ImportSelected({ TEXT("texture") }, true);
 	if (!TestEqual(TEXT("Text mode supports disabling every generated map"), OnlySource.Num(), 3)) return false;
-	auto* SourceSample = Cast<Sample>(Editor::GetMaterialPropertyInputNode(Cast<UMaterial>(OnlySource[1]), MP_BaseColor));
+	auto* SourceSample = AdjustedSample(Cast<UMaterial>(OnlySource[1]), MP_BaseColor);
 	TestTrue(TEXT("A texture-only material uses the source as its albedo"), SourceSample && SourceSample->Texture == OnlySource[2]);
+
+	auto ScalarDefaults = [](UMaterial* Parent)
+	{
+		TMap<FName, float> Scalars;
+		for (UMaterialExpression* Expression : Parent->GetExpressions())
+		{
+			if (auto* Scalar = Cast<UMaterialExpressionScalarParameter>(Expression))
+				Scalars.Add(Scalar->ParameterName, Scalar->DefaultValue);
+		}
+		return Scalars;
+	};
+	const auto PartialScalars = ScalarDefaults(PartialParent);
+	TestTrue(TEXT("Partial parent has no controls for missing maps"),
+		PartialScalars.Num() == 5 && !PartialScalars.Contains(TEXT("RoughnessScale")) && !PartialScalars.Contains(TEXT("RoughnessBias"))
+		&& !PartialScalars.Contains(TEXT("AmbientOcclusionStrength")) && !PartialScalars.Contains(TEXT("HeightRatio")));
+	const auto OnlyRoughness = ImportSelected({ TEXT("roughness") }, true);
+	if (!TestEqual(TEXT("A roughness-only material is supported"), OnlyRoughness.Num(), 3)) return false;
+	auto* RoughnessParent = Cast<UMaterial>(OnlyRoughness[1]);
+	const auto RoughnessScalars = ScalarDefaults(RoughnessParent);
+	TArray<FName> Vectors;
+	Editor::GetVectorParameterNames(RoughnessParent, Vectors);
+	TestTrue(TEXT("No color or normal controls without their inputs"), AdjustedSample(RoughnessParent, MP_Roughness)
+		&& Vectors.IsEmpty() && !RoughnessScalars.Contains(TEXT("BaseColorStrength")) && !RoughnessScalars.Contains(TEXT("NormalStrength")));
 
 	TStrongObjectPtr<UMaterial> Preview(NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient));
 	if (!TestTrue(TEXT("Preview accepts the same maps"), ComfyEditorPrivate::BuildTatamiGraph(Preview.Get(), Maps, Error))) return false;
-	TMap<FName, float> Scalars;
-	for (UMaterialExpression* Expression : Preview->GetExpressions())
-	{
-		if (auto* Scalar = Cast<UMaterialExpressionScalarParameter>(Expression))
-			Scalars.Add(Scalar->ParameterName, Scalar->DefaultValue);
-	}
-	TestTrue(TEXT("Preview supplies independently adjustable map strengths"),
-		Scalars.FindRef(TEXT("HeightRatio")) == 0.03f && Scalars.FindRef(TEXT("NormalStrength")) == 1.f
-		&& Scalars.FindRef(TEXT("RoughnessScale")) == 1.f && Scalars.FindRef(TEXT("AmbientOcclusionStrength")) == 1.f);
+	const auto Scalars = ScalarDefaults(Preview.Get());
+	TestTrue(TEXT("Preview retains its independent strengths and direct albedo"),
+		Scalars.Num() == 5 && Scalars.FindRef(TEXT("HeightRatio")) == 0.03f && Scalars.FindRef(TEXT("NormalStrength")) == 1.f
+		&& Scalars.FindRef(TEXT("RoughnessScale")) == 1.f && Scalars.FindRef(TEXT("AmbientOcclusionStrength")) == 1.f
+		&& Cast<Sample>(Editor::GetMaterialPropertyInputNode(Preview.Get(), MP_BaseColor)));
 
 	Job->WorkflowSource.Reset();
 	Job->Outputs.RemoveAt(0);

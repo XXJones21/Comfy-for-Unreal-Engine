@@ -4,28 +4,30 @@ This Win64 editor build follows the [integrations MVP at 11a131b](https://github
 
 ## Choose a profile
 
-Set profiles in **Project Settings → Plugins → Comfy**. Keep secrets outside the project. A profile names an environment variable, so changing machines does not require editing a workflow.
+Set profiles in **Project Settings → Plugins → Comfy**. The default profiles are **Desktop**, **Comfy Cloud** and **Comfy Router**. Add a profile for a named server or deployment. Give it a unique name, choose its kind, and enter a base URL without credentials, query parameters or a fragment. Store the environment variable's name in the profile and its value outside the project.
 
 | Profile | Credentials and routing |
 | --- | --- |
-| Desktop, native ComfyUI | Automatic discovery checks local addresses. A normal local job receives no shared account key. For a trusted server that runs Partner Nodes, pin the URL, enable **Send Partner Node Key** and specify a dedicated environment variable containing the partner key. This disables discovery for that profile. |
-| Local API v2 | Start the proxy separately. Set the base URL and use a dedicated key variable if required. |
-| Cloud | The official endpoint accepts the shared Comfy key. An unscoped profile can also use the signed-in Studio page. |
-| Deployment | Official HTTPS deployments under `.run.comfy.app` accept the shared key. |
-| Router | Use the official `https://api.comfy.org` endpoint and a key. Router executes a model request directly. |
+| Local · Native | Desktop starts at `http://127.0.0.1:8188`. **Find Local Comfy** can discover other local ports. Turn it off to pin a specific server. Ordinary runs send no shared key. For Partner Nodes on a trusted server, enable **Send Partner Node Key** and name a dedicated key variable. This disables discovery for that profile. |
+| Local · API v2 | Start the proxy separately. Set the base URL and use a dedicated key variable if required. |
+| Cloud | `https://cloud.comfy.org` accepts the shared Comfy key. An unscoped profile can also use the signed-in Studio page. |
+| Deployment | Enter the serverless instance's base URL. The plugin appends the API v2 routes. Official HTTPS deployments under `.run.comfy.app` accept the shared key. |
+| Router | Use `https://api.comfy.org` and a key for [single-model requests](#call-a-router-model). |
 | Custom origin | Set a dedicated environment variable for that service. Global `COMFY_API_KEY`, `COMFY_CLOUD_API_KEY`, session and editor keys are excluded. |
 
 For Cloud and deployment profiles, **Project ID** sends `X-Comfy-Project-ID` on v2 asset uploads and job creation. Leave it empty for the default project. An explicit ID must use 1–128 printable ASCII characters without spaces. Use an API key for scoped jobs. The browser session cannot ensure project routing.
 
-**Allow Credit Spend** defaults to enabled on existing profiles for compatibility. Disable it on any profile that must never launch a paid run. The Canvas card starts with spending disabled. Use `RunWorkflowChecked` for an explicit per-run decision. A false value at either level blocks remote submissions. Local runs with spending disabled require a fresh node catalog at the selected address, all requested classes present and no Partner Nodes. Failure to verify stops the job before upload. The ordinary `RunWorkflow` API follows the profile setting. Review custom nodes and the server you use, since the catalog is supplied by that server.
+**Allow Credit Spend** defaults to enabled on profiles. Disable it to block paid submissions through that profile. The [Canvas card](UNREAL_CANVAS.md) starts with spending disabled. Use `RunWorkflowChecked` for an explicit per-run decision. If either switch is off, the plugin blocks Cloud and deployment jobs. A local run then requires a fresh catalog from the selected server, all requested classes present and no Partner Nodes. Failure to verify stops the job before upload. The ordinary `RunWorkflow` API follows the profile setting. Review custom nodes and the server you use, since the server supplies the catalog.
 
 ### Accounts and workspaces
 
-In Comfy Studio, **Log in** opens the Cloud sign-in page. Choose **Back to Studio** and select **Comfy Cloud**. A valid configured API key takes precedence over the embedded session. Changing workspaces or logging out leaves that key in place. Check the key and **Project ID** if a run appears under an unexpected account. Keep Studio open while browser-backed jobs run.
+In Comfy Studio, **Log in** opens the Cloud sign-in page. Choose **Back to Studio** and select **Comfy Cloud**. Keep Studio open while browser-backed jobs run.
+
+A valid configured API key takes precedence over the embedded session. Changing workspaces or logging out leaves that key in place. For a default shared profile the lookup order is `COMFY_API_KEY`, `COMFY_CLOUD_API_KEY`, the key set by `SetSessionApiKey`, then **Editor Preferences → Plugins → Comfy**. Naming a dedicated variable stops fallback to shared keys. If a run appears in an unexpected workspace, check the process environment and **Project ID**.
 
 ### Tatami on standard Cloud
 
-Both bundled Tatami workflows ran at 2048 × 2048 on the standard Cloud service. Its catalog can omit the five Tatami LoRA files for base color, normal, height, roughness and ambient occlusion. For these exact filenames on `LoraLoaderModelOnly.lora_name` at `https://cloud.comfy.org`, Unreal lets the service check availability on submission. Local and custom profiles retain their model checks. [Test both workflows with Unreal MCP](DEVELOPMENT.md#test-both-tatami-workflows-on-standard-cloud).
+Both [bundled Tatami workflows](TATAMI_WORKFLOWS.md) ran at 2048 × 2048 on standard Cloud. Its catalog can omit the five Tatami LoRA files for base color, normal, height, roughness and ambient occlusion. For these exact filenames on `LoraLoaderModelOnly.lora_name` at `https://cloud.comfy.org`, Unreal lets the service check availability on submission. Local and custom profiles retain their model checks. [Test both workflows with Unreal MCP](DEVELOPMENT.md#test-both-tatami-workflows-on-standard-cloud).
 
 ## Bind and run
 
@@ -34,7 +36,15 @@ Both bundled Tatami workflows ran at 2048 × 2048 on the standard Cloud service.
 3. Submit through the subsystem. Each job uses a workflow snapshot. Read `GetOutput(Name, File)` for the first named result and `Outputs` for the full batch. Comfy retains roles, import rules and local filenames. Inline text is saved as UTF-8.
 4. Use `GetProvenanceJson()` on a workflow job to inspect the graph SHA-256 and run metadata. The digest covers the bound graph sent to the backend. Job history under `Saved/Comfy/Jobs` and imported asset metadata can contain prompts, paths and identifiers. Review these before sharing.
 
-For Router, fetch a schema with `GetRouterModelSchema`. `DescribeRouterModel`, `ValidateRouterInputs` and `BuildRouterRequest` expose the model interface and request construction offline. `RunRouterModelFromSchema` requires an explicit credit decision. The raw `RunRouterModel` call remains available and obeys the profile setting. Provider-specific result parsing handles named files and text. The experimental Python Partner Node mapping is outside this build.
+## Call a Router model
+
+Router accepts one model ID and a provider-specific JSON object. Use a workflow profile for Tatami and other graphs.
+
+1. Call `ListRouterModels` and pass the returned `next_cursor` for the next page. Use `GetRouterModelSchema` to fetch the chosen model's OpenAPI document.
+2. Use the offline [Router helpers](../Source/ComfyCore/Public/ComfyRouterModel.h). `DescribeRouterModel` turns that schema into a portable interface. `ValidateRouterInputs` checks partial values. `BuildRouterRequest` checks required fields and reads explicitly supplied input files. Pass only trusted absolute paths.
+3. To submit from the subsystem, call `RunRouterModelFromSchema` with the schema, typed inputs as JSON, profile name and explicit spending permission. If you already have the native request body, `RunRouterModel` accepts it directly and follows the profile's credit policy. Read the returned job's `Outputs` for named media and text.
+
+With [Unreal MCP](DEVELOPMENT.md#unreal-mcp), `DescribeRouterModel` fetches the OpenAPI document. Pass the native JSON body as `requestJson` to `RunRouterModel`. The MCP tools use the first configured Router profile. For a specific profile, pass its name to the subsystem methods.
 
 ## Failure handling
 
@@ -44,15 +54,14 @@ Authenticated status and cancellation links must stay on the backend origin. A s
 
 ## Reproduce the checks
 
-Use a disposable UE 5.9 project with this plugin installed. Run `Automation RunTests Comfy.` in the editor console. Confirm the individual test results in the log. The [v2 reference cases](../Tests/Conformance/index.json) and [feature coverage](../Tests/Conformance/coverage.json) live with the plugin. Keep the upstream cases unchanged when updating them.
+Use a disposable UE 5.9 project with this plugin installed. Run `Automation RunTests Comfy.` in the editor console. Confirm the individual test results in the log. The [reference cases](../Tests/Conformance/index.json) and [feature coverage](../Tests/Conformance/coverage.json) live with the source checkout.
 
-Run the following from the plugin directory with the editor executable and disposable project paths in `$editor` and `$project`.
+To run the separate loopback test, close the disposable project. From the plugin source directory in PowerShell, set `UE_ROOT` to the engine installation and substitute your project's path.
 
 ```powershell
-python -B tools/build_starter_workflows.py --check
-python -B tools/build_tatami_workflows.py --check
-node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs tools/test_template_bridge.mjs
+$editor = "$env:UE_ROOT\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
+$project = 'C:\UnrealProjects\ComfyProbe\ComfyProbe.uproject'
 python -B tools/test_comfy_backends.py $editor $project
 ```
 
-The last command starts two loopback HTTP servers and an Unreal automation process with dummy keys. It checks native, v2 and Router traffic, including actual numeric tokens, project and credential handling, ambiguous submission, polling and downloads. See the [Canvas checks](UNREAL_CANVAS.md#developer-checks) for the separate editor reflection test.
+The harness starts two loopback HTTP servers and an Unreal automation process with dummy keys. It registers `Comfy.Backend.Loopback` and checks native, v2 and Router traffic, including numeric tokens, project and credential handling, ambiguous submission, polling and downloads. See the [developer checks](DEVELOPMENT.md#developer-checks) for workflow and JavaScript tests and [Canvas checks](UNREAL_CANVAS.md#developer-checks) for the editor reflection test.

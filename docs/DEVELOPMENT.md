@@ -1,6 +1,6 @@
 # Comfy for Unreal developer guide
 
-[Back to the quick start](../README.md) · [Build](#build-from-source) · [Starter assets](#starter-workflows) · [Blueprints](#blueprints) · [Python](#python) · [C++](#c-api) · [Unreal MCP](#unreal-mcp) · [Tests](#developer-checks)
+[Quick start](../README.md) · [Architecture](SPEC.md) · [Build](#build-from-source) · [Starters](#starter-workflows) · [Blueprints](#blueprints) · [Python](#python) · [C++](#c-api) · [Unreal MCP](#unreal-mcp) · [Tests](#developer-checks)
 
 ## Build from source
 
@@ -22,7 +22,7 @@ $out = Join-Path $env:TEMP ("ComfyUnreal-" + [guid]::NewGuid())
 & "$env:UE_ROOT\Engine\Build\BatchFiles\RunUAT.bat" BuildPlugin "-Plugin=$plugin" "-Package=$out" -TargetPlatforms=Win64
 ```
 
-Keep `Content` and `Resources` with the binaries. Canvas needs `Content/Python` and `Resources/UnrealCanvas`. The Texture Generator needs `Resources/TextureGenerator`. The Tatami cards use `Resources/Templates`, `Resources/Workflows` and `Resources/Icons/Tatami`.
+Keep `Content` and `Resources` with the binaries. Canvas needs `Content/Python` and `Resources/UnrealCanvas`. Texture Generator needs `Resources/TextureGenerator`. The Tatami cards use `Resources/Templates`, `Resources/Workflows` and `Resources/Icons/Tatami`. Graph view uses the scripts in `Resources/Bridge`.
 
 ### Source layout
 
@@ -50,13 +50,27 @@ All eight starters ship as assets in `/ComfyUnreal/Workflows`. Enable **Show Plu
 | Music Track | `audio_music` | Instrumental music or vocals with ACE-Step 1.5 |
 | Image to Mesh | `mesh_image_to_mesh` | Untextured static mesh from one image with Hunyuan3D |
 
+For the material workflows, see [Tatami inputs, maps and import behavior](TATAMI_WORKFLOWS.md). The bundled assets expose a fixed graph. Texture Generator in Studio builds a graph from the selected model, resolution and maps each time you run it.
+
 ## Run a workflow from code
 
 ### Blueprints
 
-Place **Run Comfy Workflow** and choose a **Workflow** asset to expose its typed pins. The async node passes the job to **On Progress**, **On Completed** and **On Failed**. For an image, call **Load Texture From Job** with the output name, such as `basecolor` for Tatami or `albedo` for Seamless Texture. Use **Create Material From Job** in an Editor Utility Blueprint to build and save a material.
+In an Editor Utility Blueprint, add **Run Text to Material** or place **Run Comfy Workflow** and select `image_tatami_t2mat`. Choosing a workflow exposes its typed input pins. If the asset's interface changes, right-click the node and choose **Refresh Node**.
 
-To reuse a form, create a **Comfy Inputs** variable, select its workflow in **Default Value**, then connect it to **Inputs** and leave the node's **Workflow** pin empty. **Instance Editable** lets designers change values per actor. Chain **Set Text**, **Set Seed** or **Set Texture** to override individual fields. An unset or negative seed randomizes on each run. See the [texture pad tutorial](user/tutorial-texture-pad.mdx).
+![A Generate Cobblestone event runs Text to Material and passes On Completed and Job to Create Material from Job](screenshots/blueprint-tatami.png)
+
+This wiring example was assembled for illustration and was not executed.
+
+1. Connect a custom event to the run node. Supply **Self** if **World Context Object** is visible. Enter the surface description and choose a workflow backend. **Active backend** follows Studio, including a selected deployment. The run node follows the profile's credit policy.
+2. Connect **On Completed** to **Create Material from Job** and wire **Job** into its matching input. Use a Content Browser path such as `/Game/Comfy/Materials`. Leave **Assign to Selection** off to avoid replacing materials on selected actors.
+3. Use **On Progress** to update the UI. Handle **On Failed** for both errors and cancellation. Read **Error Message** when a job is available.
+
+Tatami uses the generated maps directly. Of the split material options shown above, only **Tiling** and **Assign to Selection** apply to Tatami. For a transient image at runtime, use **Load Texture From Job** after completion with an output name such as `basecolor` for Tatami or `albedo` for Seamless Texture. Creating Content Browser assets requires the editor.
+
+To reuse a form, create a **Comfy Inputs** variable, select its workflow in **Default Value**, then connect it to **Inputs** and leave the node's **Workflow** pin empty. **Instance Editable** lets designers change values per actor. Chain **Set Text**, **Set Seed** or **Set Texture** to override individual fields. Set an exposed seed to `-1` for a fresh value on each run. See the [texture pad tutorial](user/tutorial-texture-pad.mdx).
+
+For a single model call, use **Run Comfy Router Model** with a model ID and its native JSON request body. Choose **Comfy Router** on that node. [Router schema tools](INTEGRATIONS.md#call-a-router-model) can validate and build the body before you spend credits.
 
 ### Python
 
@@ -76,7 +90,7 @@ job = comfy.run_workflow_checked(
 print(job.job_id, job.get_state_text())
 ```
 
-The call returns immediately. Check `job.succeeded()` on a later tick or open **Recents**. A failed job exposes `job.error_message`. A successful job exposes `job.outputs` and `job.get_provenance_json()`. Keep the editor thread free while the job runs.
+The call returns immediately. On a later tick, check `job.is_finished()` before reading `job.succeeded()`, or open **Recents**. A failed job exposes `job.error_message`. A successful job exposes `job.outputs` and `job.get_provenance_json()`. Keep the editor thread free while the job runs.
 
 ### C++ API
 
@@ -95,9 +109,9 @@ With Epic's Unreal MCP connected to your editor, use `list_toolsets` and `descri
 | Use Router | `ListRouterModels`, `DescribeRouterModel`, `RunRouterModel` |
 | Show the editor panel | `OpenStudio` |
 
-For **Image to Material**, check `Desktop` and describe `image_tatami_i2mat`. Pass the absolute path of an image accessible to the editor as `inputs.image`. For a project texture, export it to a PNG first. Call `RunWorkflow` with `backend` set to `Desktop` and `bAllowCreditSpend` set to `false`. Use the returned job ID with `WaitForJob` or `GetJob`. A wait timeout leaves the job running.
+For **Image to Material**, check `Desktop` and describe `image_tatami_i2mat`. The description reports missing nodes for the **active** backend. Pass the absolute path of an image accessible to the editor as `inputs.image`. For a project texture, export it to a PNG first. Call `RunWorkflow` with `backend` set to `Desktop` and `bAllowCreditSpend` set to `false`. Use the returned `job_id` with `WaitForJob` or `GetJob`. A wait timeout leaves the job running.
 
-After success, call `CreateMaterialFromJob` with `bAssignToSelection` set to `false` to create the instance without changing any actors. Use `ImportJobOutputs` instead if you only want the textures. The default agent settings require confirmation before paid runs.
+After success, call `CreateMaterialFromJob` with `bAssignToSelection` set to `false` to create the instance without changing any actors. Use `ImportJobOutputs` if you only want the textures. Keep **Agents Must Confirm Credit Spend** enabled for the per-call check. Disabling it lets agent runs use the profile's spending policy even when the caller passes `false`.
 
 ### Test both Tatami workflows on standard Cloud
 
@@ -105,8 +119,6 @@ After success, call `CreateMaterialFromJob` with `bAssignToSelection` set to `fa
 2. Describe `image_tatami_t2mat`. Call `RunWorkflow` with a surface description in `inputs.prompt`, an optional fixed `inputs.seed`, `backend` set to `Comfy Cloud` and `bAllowCreditSpend` set to `true`. The bundled MiniMax H3 graph generates a 2048 × 2048 image.
 3. Wait for success. Find the output named `texture` and use its local `file` path as `inputs.image` for `image_tatami_i2mat`. The `basecolor` output is already a processed map. Use the same backend and spending settings for the second run.
 4. Check that both jobs returned `basecolor`, `normal`, `roughness`, `ao` and `height`. Use separate destinations if you import both sets. The SDK-compatible job record and original downloads live under `Saved/Comfy/Jobs`.
-
-For the [native Texture Generator](user/get-started.mdx#create-a-pbr-material-with-comfy-tatami), model selection, resolution and map switches build a graph for each run. The MCP steps above exercise the bundled workflow assets with their default models and full map sets.
 
 ## Developer checks
 
@@ -118,7 +130,9 @@ python -B tools/build_tatami_workflows.py --check
 node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs tools/test_template_bridge.mjs
 ```
 
-Use `Automation RunTests Comfy.` in the console of a disposable editor project. Check the individual results in the Output Log. See the [backend loopback tests](INTEGRATIONS.md#reproduce-the-checks), [SDK conformance coverage](../Tests/Conformance/coverage.json) and [Canvas checks](UNREAL_CANVAS.md#developer-checks).
+In a disposable editor project, enter `Automation RunTests Comfy.` in the console and check the individual results in the Output Log. Run `Automation RunTests Comfy.Editor.Tatami.Import` in a rendering editor to include texture resource checks. `-NullRHI` skips those assertions.
+
+The [backend loopback test](INTEGRATIONS.md#reproduce-the-checks) registers only when its Python harness supplies a port. Run the [Canvas reflection check](UNREAL_CANVAS.md#developer-checks) separately. See [SDK conformance coverage](../Tests/Conformance/coverage.json) for the portable workflow and Router fixtures.
 
 ### What we verified on UE 5.9 Win64
 

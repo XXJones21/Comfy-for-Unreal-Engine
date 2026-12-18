@@ -26,6 +26,7 @@
 #include "EditorFramework/AssetImportData.h"
 #include "ImageUtils.h"
 #include "ImageCore.h"
+#include "TextureCompiler.h"
 #include "UnrealClient.h"
 #include "Sound/SoundWave.h"
 #include "Factories/MaterialFactoryNew.h"
@@ -35,6 +36,7 @@
 #include "Interfaces/Interface_AssetUserData.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionBumpOffset.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
@@ -44,6 +46,7 @@
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Misc/App.h"
 #include "Misc/FileHelper.h"
@@ -384,6 +387,7 @@ namespace ComfyEditorPrivate
 	{
 		const TCHAR* Output;
 		const TCHAR* Parameter;
+		const TCHAR* Group;
 		TextureCompressionSettings Compression;
 		EMaterialSamplerType Sampler;
 		EMaterialProperty Property;
@@ -395,12 +399,12 @@ namespace ComfyEditorPrivate
 
 	// TC_Grayscale reads red and retains G16 sources. Displacement compression reads alpha.
 	static const FTatamiMap TatamiMaps[] = {
-		{ TEXT("basecolor"), TEXT("BaseColor"), TC_Default, SAMPLERTYPE_Color, MP_BaseColor, false, TEXT("base_color") },
-		{ TEXT("normal"), TEXT("Normal"), TC_Normalmap, SAMPLERTYPE_Normal, MP_Normal },
-		{ TEXT("roughness"), TEXT("Roughness"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_Roughness },
-		{ TEXT("ao"), TEXT("AmbientOcclusion"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_AmbientOcclusion, false, TEXT("ambient_occlusion") },
-		{ TEXT("height"), TEXT("Height"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_MAX },
-		{ TEXT("texture"), TEXT("Source"), TC_Default, SAMPLERTYPE_Color, MP_MAX, true }
+		{ TEXT("basecolor"), TEXT("BaseColor"), TEXT("02 Base Color"), TC_Default, SAMPLERTYPE_Color, MP_BaseColor, false, TEXT("base_color") },
+		{ TEXT("normal"), TEXT("Normal"), TEXT("03 Normal"), TC_Normalmap, SAMPLERTYPE_Normal, MP_Normal },
+		{ TEXT("roughness"), TEXT("Roughness"), TEXT("04 Roughness"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_Roughness },
+		{ TEXT("ao"), TEXT("AmbientOcclusion"), TEXT("05 Ambient Occlusion"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_AmbientOcclusion, false, TEXT("ambient_occlusion") },
+		{ TEXT("height"), TEXT("Height"), TEXT("06 Height"), TC_Grayscale, SAMPLERTYPE_LinearGrayscale, MP_MAX },
+		{ TEXT("texture"), TEXT("Source"), TEXT("02 Base Color"), TC_Default, SAMPLERTYPE_Color, MP_MAX, true }
 	};
 
 	static bool IsTatamiSource(const FString& Path)
@@ -424,78 +428,125 @@ namespace ComfyEditorPrivate
 			|| (Map.Role && File.Role.Equals(Map.Role, ESearchCase::IgnoreCase)));
 	}
 
-	// Preview-only parameters let the viewport adjust the response without changing
-	// the downloaded data or baking any viewer settings into the exported material.
-	static UMaterialExpression* ModulatePreviewMap(UMaterial* Material, EMaterialProperty Property, UMaterialExpression* Sample)
+	// Preview and exported materials share map math. The preview has its own
+	// defaults and never carries the viewer's overrides into an exported asset.
+	struct FTatamiGraphBuilder
 	{
-		auto Add = [Material](UClass* Class)
+		UMaterial* Material;
+		bool bPreview;
+
+		template<typename T>
+		T* Add(int32 X, int32 Y) const
 		{
-			return UMaterialEditingLibrary::CreateMaterialExpressionEx(Material, nullptr, Class, nullptr, 0, 0, false);
-		};
-		auto* Strength = Cast<UMaterialExpressionScalarParameter>(Add(UMaterialExpressionScalarParameter::StaticClass()));
-		if (!Strength) return nullptr;
-		Strength->DefaultValue = 1.f;
-		if (Property == MP_Normal)
-		{
-			// Strength scales only X and Y. Keeping Z fixed avoids inverting steep normals above 1.
-			Strength->ParameterName = TEXT("NormalStrength");
-			auto* Axis = Cast<UMaterialExpressionConstant3Vector>(Add(UMaterialExpressionConstant3Vector::StaticClass()));
-			auto* Factors = Cast<UMaterialExpressionLinearInterpolate>(Add(UMaterialExpressionLinearInterpolate::StaticClass()));
-			auto* Product = Cast<UMaterialExpressionMultiply>(Add(UMaterialExpressionMultiply::StaticClass()));
-			auto* Unit = Cast<UMaterialExpressionNormalize>(Add(UMaterialExpressionNormalize::StaticClass()));
-			if (!Axis || !Factors || !Product || !Unit) return nullptr;
-			Axis->Constant = FLinearColor(0.f, 0.f, 1.f);
-			Factors->A.Connect(0, Axis);
-			Factors->ConstB = 1.f;
-			Factors->Alpha.Connect(0, Strength);
-			Product->A.Connect(0, Sample);
-			Product->B.Connect(0, Factors);
-			Unit->VectorInput.Connect(0, Product);
-			return Unit;
+			return Cast<T>(UMaterialEditingLibrary::CreateMaterialExpressionEx(
+				Material, nullptr, T::StaticClass(), nullptr, X, Y, !bPreview));
 		}
 
-		auto* Clamped = Cast<UMaterialExpressionSaturate>(Add(UMaterialExpressionSaturate::StaticClass()));
-		if (!Clamped) return nullptr;
-		if (Property == MP_Roughness)
+		UMaterialExpressionScalarParameter* Scalar(FName Name, FName Group, int32 Priority,
+			float Default, float Min, float Max, int32 X, int32 Y) const
 		{
-			Strength->ParameterName = TEXT("RoughnessScale");
-			auto* Product = Cast<UMaterialExpressionMultiply>(Add(UMaterialExpressionMultiply::StaticClass()));
-			if (!Product) return nullptr;
-			Product->A.Connect(1, Sample);
-			Product->B.Connect(0, Strength);
-			Clamped->Input.Connect(0, Product);
+			auto* Node = Add<UMaterialExpressionScalarParameter>(X, Y);
+			if (Node)
+			{
+				Node->ParameterName = Name;
+				Node->Group = Group;
+				Node->SortPriority = Priority;
+				Node->DefaultValue = Default;
+				Node->SliderMin = Min;
+				Node->SliderMax = Max;
+			}
+			return Node;
 		}
-		else
+
+		UMaterialExpression* ModulateMap(EMaterialProperty Property, UMaterialExpressionTextureSampleParameter2D* Sample, int32 Y) const
 		{
-			Strength->ParameterName = TEXT("AmbientOcclusionStrength");
-			auto* Blend = Cast<UMaterialExpressionLinearInterpolate>(Add(UMaterialExpressionLinearInterpolate::StaticClass()));
-			if (!Blend) return nullptr;
-			Blend->ConstA = 1.f;
-			Blend->B.Connect(1, Sample);
-			Blend->Alpha.Connect(0, Strength);
-			Clamped->Input.Connect(0, Blend);
+			const FName Group = Sample->Group;
+			if (Property == MP_BaseColor)
+			{
+				auto* Tint = Add<UMaterialExpressionVectorParameter>(-1220, Y + 320);
+				auto* Strength = Scalar(TEXT("BaseColorStrength"), Group, 2, 1.f, 0.f, 2.f, -900, Y + 400);
+				auto* Color = Add<UMaterialExpressionMultiply>(-900, Y + 100);
+				auto* Product = Add<UMaterialExpressionMultiply>(-530, Y + 100);
+				if (!Tint || !Strength || !Color || !Product) return nullptr;
+				Tint->ParameterName = TEXT("BaseColorTint");
+				Tint->Group = Group;
+				Tint->SortPriority = 1;
+				Tint->DefaultValue = FLinearColor::White;
+				Color->A.Connect(0, Sample);
+				Color->B.Connect(0, Tint); // RGB only
+				Product->A.Connect(0, Color);
+				Product->B.Connect(0, Strength);
+				return Product;
+			}
+
+			if (Property == MP_Normal)
+			{
+				// Scale only X and Y. Keeping Z fixed avoids inverting steep normals above 1.
+				auto* Strength = Scalar(TEXT("NormalStrength"), Group, 1, 1.f, 0.f, 2.f, -900, Y + 450);
+				auto* Axis = Add<UMaterialExpressionConstant3Vector>(-1220, Y + 320);
+				auto* Factors = Add<UMaterialExpressionLinearInterpolate>(-650, Y + 290);
+				auto* Product = Add<UMaterialExpressionMultiply>(-440, Y + 100);
+				auto* Unit = Add<UMaterialExpressionNormalize>(-240, Y + 100);
+				if (!Strength || !Axis || !Factors || !Product || !Unit) return nullptr;
+				Axis->Constant = FLinearColor(0.f, 0.f, 1.f);
+				Factors->A.Connect(0, Axis);
+				Factors->ConstB = 1.f;
+				Factors->Alpha.Connect(0, Strength);
+				Product->A.Connect(0, Sample);
+				Product->B.Connect(0, Factors);
+				Unit->VectorInput.Connect(0, Product);
+				return Unit;
+			}
+
+			auto* Clamped = Add<UMaterialExpressionSaturate>(-240, Y + 100);
+			if (!Clamped) return nullptr;
+			if (Property == MP_Roughness)
+			{
+				auto* Strength = Scalar(TEXT("RoughnessScale"), Group, 1, 1.f, 0.f, 2.f, -1220, Y + 320);
+				auto* Product = Add<UMaterialExpressionMultiply>(-870, Y + 100);
+				if (!Strength || !Product) return nullptr;
+				Product->A.Connect(1, Sample);
+				Product->B.Connect(0, Strength);
+				if (bPreview)
+				{
+					Clamped->Input.Connect(0, Product);
+				}
+				else
+				{
+					auto* Bias = Scalar(TEXT("RoughnessBias"), Group, 2, 0.f, -1.f, 1.f, -870, Y + 320);
+					auto* Sum = Add<UMaterialExpressionAdd>(-530, Y + 100);
+					if (!Bias || !Sum) return nullptr;
+					Sum->A.Connect(0, Product);
+					Sum->B.Connect(0, Bias);
+					Clamped->Input.Connect(0, Sum);
+				}
+			}
+			else
+			{
+				auto* Strength = Scalar(TEXT("AmbientOcclusionStrength"), Group, 1, 1.f, 0.f, 1.f, -1220, Y + 320);
+				auto* Blend = Add<UMaterialExpressionLinearInterpolate>(-600, Y + 100);
+				if (!Strength || !Blend) return nullptr;
+				Blend->ConstA = 1.f;
+				Blend->B.Connect(1, Sample);
+				Blend->Alpha.Connect(0, Strength);
+				Clamped->Input.Connect(0, Blend);
+			}
+			return Clamped;
 		}
-		return Clamped;
-	}
+	};
 
 	bool BuildTatamiGraph(UMaterial* Material, const TMap<FString, UTexture2D*>& Textures, FString& OutError)
 	{
 		using Editor = UMaterialEditingLibrary;
 		using Sample = UMaterialExpressionTextureSampleParameter2D;
-		using Scalar = UMaterialExpressionScalarParameter;
 		OutError.Reset();
 		if (!Material || Textures.IsEmpty()) return false;
 		const bool bPreview = Material->HasAnyFlags(RF_Transient);
-		auto AddNode = [Material, bPreview](UClass* Class, int32 X, int32 Y)
-		{
-			return Editor::CreateMaterialExpressionEx(Material, nullptr, Class, nullptr, X, Y, !bPreview);
-		};
-		auto* UV = AddNode(UMaterialExpressionTextureCoordinate::StaticClass(), -1500, 0);
-		auto* Tiling = Cast<Scalar>(AddNode(Scalar::StaticClass(), -1500, 180));
-		auto* Scale = Cast<UMaterialExpressionMultiply>(AddNode(UMaterialExpressionMultiply::StaticClass(), -1240, 60));
+		const FTatamiGraphBuilder Graph{Material, bPreview};
+		auto* UV = Graph.Add<UMaterialExpressionTextureCoordinate>(-2520, 0);
+		auto* Tiling = Graph.Scalar(TEXT("Tiling"), TEXT("01 UV"), 0, 1.f, 0.01f, 16.f, -2520, 180);
+		auto* Scale = Graph.Add<UMaterialExpressionMultiply>(-2260, 60);
 		if (!UV || !Tiling || !Scale) return false;
-		Tiling->ParameterName = TEXT("Tiling");
-		Tiling->DefaultValue = 1.f;
 		Scale->A.Connect(0, UV);
 		Scale->B.Connect(0, Tiling);
 
@@ -503,9 +554,11 @@ namespace ComfyEditorPrivate
 		UMaterialExpression* Coordinates = Scale;
 		if (UTexture2D* Height = Textures.FindRef(TEXT("height")))
 		{
-			auto* Node = Cast<Sample>(AddNode(Sample::StaticClass(), -980, 120));
+			auto* Node = Graph.Add<Sample>(-1980, 120);
 			if (!Node) return false;
 			Node->ParameterName = TEXT("Height");
+			Node->Group = TEXT("06 Height");
+			Node->SortPriority = 0;
 			Node->Texture = Height;
 			Node->SamplerType = SAMPLERTYPE_LinearGrayscale;
 			Node->Coordinates.Connect(0, Scale);
@@ -515,11 +568,9 @@ namespace ComfyEditorPrivate
 			}
 			else
 			{
-				auto* Ratio = Cast<Scalar>(AddNode(Scalar::StaticClass(), -980, 480));
-				auto* Bump = Cast<UMaterialExpressionBumpOffset>(AddNode(UMaterialExpressionBumpOffset::StaticClass(), -680, 60));
+				auto* Ratio = Graph.Scalar(TEXT("HeightRatio"), Node->Group, 1, bPreview ? 0.03f : 0.02f, 0.f, 0.08f, -1980, 480);
+				auto* Bump = Graph.Add<UMaterialExpressionBumpOffset>(-1600, 60);
 				if (!Ratio || !Bump) return false;
-				Ratio->ParameterName = TEXT("HeightRatio");
-				Ratio->DefaultValue = bPreview ? 0.03f : 0.02f;
 				Bump->Coordinate.Connect(0, Scale);
 				Bump->HeightRatioInput.Connect(0, Ratio);
 				Bump->Height.Connect(1, Node); // R, sampled before the parallax offset.
@@ -527,27 +578,39 @@ namespace ComfyEditorPrivate
 			}
 		}
 
-		int32 Y = -350;
+		if (!bPreview)
+		{
+			auto* Metallic = Graph.Scalar(TEXT("Metallic"), TEXT("07 Surface"), 0, 0.f, 0.f, 1.f, -250, -340);
+			auto* Specular = Graph.Scalar(TEXT("Specular"), TEXT("07 Surface"), 1, 0.5f, 0.f, 1.f, -250, -150);
+			if (!Metallic || !Specular || !Editor::ConnectMaterialProperty(Metallic, TEXT(""), MP_Metallic)
+				|| !Editor::ConnectMaterialProperty(Specular, TEXT(""), MP_Specular)) return false;
+		}
+
+		int32 Y = -700;
 		for (const FTatamiMap& Map : TatamiMaps)
 		{
 			if (Map.bSource || Map.IsHeight()) continue;
 			UTexture2D* Texture = Textures.FindRef(Map.Output);
 			if (!Texture && Map.Property == MP_BaseColor) Texture = Textures.FindRef(TEXT("texture"));
 			if (!Texture) continue;
-			auto* Node = Cast<Sample>(AddNode(Sample::StaticClass(), -360, Y));
+			auto* Node = Graph.Add<Sample>(-1220, Y);
 			if (!Node) return false;
-			Y += 310;
 			Node->ParameterName = Map.Parameter;
+			Node->Group = Map.Group;
+			Node->SortPriority = 0;
 			Node->Texture = Texture;
 			Node->SamplerType = Map.Sampler;
 			Node->Coordinates.Connect(0, Coordinates);
-			if (bPreview && Map.Property != MP_BaseColor)
+			if (bPreview && Map.Property == MP_BaseColor)
 			{
-				auto* Adjusted = ModulatePreviewMap(Material, Map.Property, Node);
+				if (!Editor::ConnectMaterialProperty(Node, TEXT("RGB"), Map.Property)) return false;
+			}
+			else
+			{
+				auto* Adjusted = Graph.ModulateMap(Map.Property, Node, Y);
 				if (!Adjusted || !Editor::ConnectMaterialProperty(Adjusted, TEXT(""), Map.Property)) return false;
 			}
-			else if (!Editor::ConnectMaterialProperty(Node, Map.Compression == TC_Grayscale ? TEXT("R") : TEXT("RGB"), Map.Property))
-				return false;
+			Y += 640;
 		}
 		if (!bPreview && FApp::CanEverRender())
 		{
@@ -679,6 +742,8 @@ namespace ComfyEditorPrivate
 		};
 
 		TMap<FString, UTexture2D*> Textures;
+		TArray<UTexture*> ImportedTextures;
+		ImportedTextures.Reserve(Inputs.Num());
 		for (const FMapInput& Input : Inputs)
 		{
 			const FTatamiMap& Map = *Input.Map;
@@ -696,9 +761,17 @@ namespace ComfyEditorPrivate
 				Texture->bFlipGreenChannel = HasTatamiSource(*Job);
 			}
 			if (Texture->AssetImportData) Texture->AssetImportData->Update(Input.File->LocalPath);
-			Texture->PostEditChange();
+			// AttachProvenance calls Modify(), which can cancel the asynchronous
+			// texture build started by PostEditChange and leave a proxy behind.
 			AttachProvenance(Texture, Job, Map.Output);
+			Texture->PostEditChange();
+			ImportedTextures.Add(Texture);
 			Textures.Add(Map.Output, Texture);
+		}
+		// Finish this batch before material compilation or PreSave can touch the maps.
+		if (FApp::CanEverRender())
+		{
+			FTextureCompilingManager::Get().FinishCompilation(ImportedTextures);
 		}
 
 		UMaterialInstanceConstant* Instance = nullptr;
