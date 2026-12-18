@@ -1,5 +1,7 @@
 # Test Comfy for Unreal on an Apple Silicon Mac
 
+Already cloned this branch? The [Mac session handoff](MAC_SESSION.md) covers the current status, checks and troubleshooting.
+
 This branch builds the 0.2.0 plugin for the **UE 5.9 Mac editor**. It includes the same eight starter workflows as the Windows build. The test uses a small, separate project. You don't need the showcase level, local model weights or Comfy credentials.
 
 ## While Unreal downloads
