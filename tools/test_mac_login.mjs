@@ -48,7 +48,7 @@ function make({ responses = [grant, pending, complete], site = origin, child = f
   env.top = child ? {} : env;
   env.finish = async (_config, token, active) => { assert.ok(active()); sessions.push(token); };
   vm.runInNewContext('(()=>{\n' + (realSdk ? firebase : '') + '\n;' + login + "('page', " + (realSdk ? 'ComfyFirebase.finish' : 'finish') + ');})()', env);
-  return { api:env.__comfyMacLogin, handlers, requests, events, sessions, changes, auth, data, location,
+  return { api:env.__comfyMacLogin, stores:root.__vue_app__.config.globalProperties.$pinia._s, handlers, requests, events, sessions, changes, auth, data, location,
     phases:()=>events.map(event => event[1]) };
 }
 
@@ -138,4 +138,123 @@ test('Bundled Firebase client completes sign-in with mock identity endpoints and
   assert.equal(JSON.parse(request[1].body).token,complete.custom_token);
   assert.equal(JSON.parse(p.data.get('firebase:authUser:fixture-only:[DEFAULT]')).uid,'fixture-user');
   assert.ok(!JSON.stringify(p.events).includes('fixture-refresh'));
+});
+
+// A revoked web session after logout cannot be restored from a Firebase record.
+// Model the Cloud auth action and its asynchronous web session confirmation.
+function afterLogout() {
+  const p = make({responses:[grant,complete],realSdk:true});
+  const {promise, resolve} = Promise.withResolvers();
+  const calls = [];
+  const user = { uid:'account-b' };
+  const web = {
+    start: () => true, isActive: () => true,
+    async confirmedInteractiveSignIn(uid) {
+      calls.push('confirm');
+      return uid === user.uid && await promise;
+    },
+  };
+  p.stores.set('cloudWebSession', web);
+  Object.assign(p.auth, {
+    isInitialized: true, isAuthenticated: true, currentUser: { uid:'account-a' },
+    logout() {
+      this.currentUser = null;
+      this.isAuthenticated = false;
+      calls.push('logout');
+    },
+    async loginWithCustomToken(token, signal, onPromoting) {
+      assert.equal(token,complete.custom_token);
+      assert.ok(!signal.aborted);
+      calls.push('login');
+      onPromoting();
+      this.currentUser = user;
+      this.isAuthenticated = true;
+      return {user};
+    }
+  });
+  p.auth.logout();
+  return {...p, calls, web, resolve};
+}
+
+test('Account switch after logout waits for the approved Cloud session before navigating', async () => {
+  const p=afterLogout();
+  let landing;
+  p.location.replace = url => {
+    p.changes.push(url);
+    landing = p.auth.isAuthenticated && p.auth.currentUser?.uid === 'account-b' ? 'studio' : 'login';
+  };
+  p.resolve(true);
+  await p.api.start();
+  assert.equal(landing, 'studio');
+  assert.deepEqual(p.calls, ['logout','login','confirm']);
+  assert.deepEqual(p.changes, [origin+'/']);
+  assert.equal(p.requests.length, 2);
+  assert.equal(p.data.size, 0);
+  assert.ok(!JSON.stringify(p.events).includes(complete.custom_token));
+});
+
+test('A refused Cloud session never reloads or retries the approved token with another SDK', async () => {
+  const p=afterLogout();
+  p.resolve(false);
+  await p.api.start();
+  assert.deepEqual(p.changes, []);
+  assert.equal(p.phases().at(-1), 'failed');
+  assert.deepEqual(p.calls, ['logout','login','confirm']);
+  assert.equal(p.requests.length, 2);
+});
+
+test('An account change or navigation while Cloud confirms the handoff prevents a stale redirect', async () => {
+  for (const interrupt of [p=>p.handlers.pagehide(), p=>p.auth.logout(),
+    p=>{p.auth.currentUser={uid:'unrelated'};}]) {
+    const p=afterLogout();
+    p.web.confirmedInteractiveSignIn = async () => { interrupt(p); return true; };
+    await p.api.start();
+    assert.deepEqual(p.changes, []);
+  }
+});
+
+test('Cloud confirmation must settle before reload and no identity fields go to the native bridge', async () => {
+  const p=afterLogout();
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  p.web.confirmedInteractiveSignIn = uid => {
+    entered.resolve(uid);
+    return gate.promise;
+  };
+  const attempt=p.api.start();
+  assert.equal(await entered.promise,'account-b');
+  assert.deepEqual(p.changes,[]);
+  gate.resolve(true);
+  await attempt;
+  assert.deepEqual(p.changes,[origin+'/']);
+  assert.ok(!JSON.stringify(p.events).includes('account-b'));
+});
+
+test('A competing login while signing in cannot be overwritten during token promotion', async () => {
+  const p=afterLogout();
+  let promoted=false;
+  p.auth.loginWithCustomToken=async (_token, _signal, promoting)=>{
+    p.auth.currentUser={uid:'other-login'};
+    p.auth.isAuthenticated=true;
+    promoting();
+    promoted=true;
+  };
+  await p.api.start();
+  assert.deepEqual(p.changes,[]);
+  assert.equal(promoted,false);
+  assert.equal(p.auth.currentUser.uid,'other-login');
+  assert.equal(p.phases().at(-1),'failed');
+});
+
+test('Unready or unsupported Cloud sessions fail before the browser opens', async () => {
+  for (const change of [p=>{p.auth.loading=true;}, p=>{p.auth.isInitialized=false;},
+    p=>{delete p.web.confirmedInteractiveSignIn;},p=>{delete p.web.start;},p=>{delete p.auth.loginWithCustomToken;}]) {
+    const p=afterLogout();
+    change(p);
+    p.resolve(true);
+    await p.api.start();
+    assert.deepEqual(p.requests,[]);
+    assert.deepEqual(p.changes,[]);
+    assert.equal(p.phases().at(-1),'unavailable');
+  }
 });

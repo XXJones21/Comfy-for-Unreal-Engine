@@ -9,8 +9,12 @@
   const send = (event, code = '') => window.ue.comfyunreal.browserlogin(pageId, event, code);
   const encode = bytes => btoa(String.fromCharCode(...bytes))
     .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-  const auth = () => document.querySelector('#vue-app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('auth');
-  const eligible = () => location.origin === origin && auth()?.isAuthenticated === false;
+  const store = name => document.querySelector('#vue-app')?.__vue_app__?.config.globalProperties.$pinia?._s.get(name);
+  const eligible = () => {
+    const auth = store('auth');
+    return location.origin === origin && auth?.isAuthenticated === false &&
+      auth.isInitialized !== false && !auth.loading && !auth.currentUser;
+  };
   let current;
   let finishing = false;
 
@@ -42,14 +46,28 @@
   async function start() {
     if (current) return;
     if (!eligible()) { send('unavailable'); return; }
+    const auth = store('auth');
+    const web = store('cloudWebSession');
+    if (web && (typeof auth.loginWithCustomToken !== 'function' ||
+        typeof web.start !== 'function' || typeof web.isActive !== 'function' ||
+        typeof web.confirmedInteractiveSignIn !== 'function')) {
+      send('unavailable');
+      return;
+    }
     const attempt = current = new AbortController();
-    const active = () => current === attempt && eligible();
+    const samePage = () => current === attempt && location.origin === origin &&
+      auth === store('auth') && web === store('cloudWebSession');
+    const active = () => samePage() && eligible();
     send('starting');
     try {
-      const config = window.__CONFIG__?.firebase_config ?? (await (await fetch(origin + '/api/features', {
-        signal: attempt.signal, credentials: 'omit', redirect: 'error', cache: 'no-store'
-      })).json()).firebase_config;
-      if (!config?.apiKey || !config?.appId || !config?.projectId) throw new Error();
+      // Only legacy pages without a Cloud web session need the bundled Firebase client.
+      let config;
+      if (!web) {
+        config = window.__CONFIG__?.firebase_config ?? (await (await fetch(origin + '/api/features', {
+          signal: attempt.signal, credentials: 'omit', redirect: 'error', cache: 'no-store'
+        })).json()).firebase_config;
+        if (!config?.apiKey || !config?.appId || !config?.projectId) throw new Error();
+      }
       const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
       if (!active()) return;
@@ -81,16 +99,28 @@
         if (result.status !== 'complete' || typeof result.custom_token !== 'string' || !result.custom_token) throw new Error();
         finishing = true;
         send('finishing');
-        await finish(config, result.custom_token, active);
-        // Let the Cloud app restore its own Firebase session and workspace on the next load.
-        if (current === attempt && location.origin === origin) location.replace(origin + '/');
+        if (web) {
+          // A remembered Firebase login alone cannot reopen a revoked Cloud session.
+          // Cloud owns both the interactive sign-in and the new session cookie.
+          web.start();
+          if (!active() || !web.isActive()) throw new Error();
+          const credential = await auth.loginWithCustomToken(result.custom_token, attempt.signal, () => {
+            if (!active()) throw new Error();
+          });
+          const uid = credential?.user?.uid;
+          if (!samePage() || !uid || !(await web.confirmedInteractiveSignIn(uid)) ||
+              !samePage() || auth.currentUser?.uid !== uid || !auth.isAuthenticated) throw new Error();
+        } else {
+          await finish(config, result.custom_token, active);
+        }
+        if (samePage()) location.replace(origin + '/');
         return;
       }
     } catch {
       if (current === attempt) send('failed');
     } finally {
       if (current === attempt) {
-        if (!eligible() && !finishing) send('cancelled');
+        if (!finishing && !active()) send('cancelled');
         current = null;
         finishing = false;
       }
