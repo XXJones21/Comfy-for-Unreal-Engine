@@ -1,5 +1,7 @@
 # Comfy for Unreal
 
+> **Testing on an Apple Silicon Mac?** Follow the [UE 5.9 Mac build and test guide](docs/MACOS.md) on this branch. The published 0.2.0 ZIP below is for Windows. A native Mac test is pending.
+
 Turn a description or a photo into a material you can drag onto a mesh in Unreal Editor. **Comfy Studio** also runs ComfyUI workflows for textures, sound effects, music and 3D meshes.
 
 **Unreal Engine 5.9 · Windows x64 · 0.2.0 alpha**
