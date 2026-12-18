@@ -1,10 +1,10 @@
 # Comfy for Unreal
 
-> **Testing on an Apple Silicon Mac?** Follow the [UE 5.9 Mac build and test guide](docs/MACOS.md) on this branch. The published 0.2.0 ZIP below is for Windows. A native Mac test is pending.
+> **Testing on an Apple Silicon Mac?** Follow the [UE 5.9 Mac build and test guide](docs/MACOS.md) to build from source and sign in to Comfy Cloud. The published 0.2.0 ZIP below is for Windows.
 
 Turn a description or a photo into a material you can drag onto a mesh in Unreal Editor. **Comfy Studio** also runs ComfyUI workflows for textures, sound effects, music and 3D meshes.
 
-**Unreal Engine 5.9 · Windows x64 · 0.2.0 alpha**
+**Unreal Engine 5.9 · Windows x64 · Apple Silicon (source build) · 0.2.0 alpha**
 
 ![Comfy Studio Home with Text to Material, Image to Material and six more starter workflows](docs/screenshots/studio-home-ue59.png)
 
@@ -12,12 +12,12 @@ Turn a description or a photo into a material you can drag onto a mesh in Unreal
 
 You'll need one [backend](#choose-a-backend) to generate content. Use **ComfyUI** (Comfy Desktop, Portable or a serverless deployment) or **Comfy Cloud** for workflows. For single-model generation only, you can also use **Comfy Router**.
 
-1. Download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0).
+1. On Apple Silicon, [build the Mac ZIP](docs/MACOS.md). On Windows, download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0).
 2. Close Unreal and extract the ZIP. Copy the entire `ComfyUnreal` folder into your project's `Plugins` folder. Create `Plugins` if needed.
 3. Check that the file is at `YourProject/Plugins/ComfyUnreal/ComfyUnreal.uplugin`. Open the project, enable **Comfy for Unreal** in **Edit → Plugins** and restart if prompted.
 4. Click **Comfy** in the level editor toolbar to open Comfy Studio.
 
-The ZIP is built for UE 5.9 Win64, build `61469031`. If your editor reports a version mismatch or you downloaded GitHub's **Source code** archive, [build from source](docs/DEVELOPMENT.md#build-from-source).
+The Windows ZIP is built for UE 5.9 Win64, build `61469031`. If your editor reports a version mismatch or you downloaded GitHub's **Source code** archive, [build from source](docs/DEVELOPMENT.md#build-from-source).
 
 ## Choose a backend
 

@@ -12,10 +12,12 @@ This branch builds the 0.2.0 plugin for the **UE 5.9 Mac editor**. It includes t
 ```sh
 uname -m
 xcodebuild -version
-xcrun --find metal
+xcrun -sdk macosx metal -v
 git clone --branch feat/ue59-macos --single-branch https://github.com/XXJones21/Comfy-for-Unreal-Engine.git ComfyUnreal-Mac
 cd ComfyUnreal-Mac
 ```
+
+After an Xcode update, run the Metal check again. If it reports a missing toolchain, run `xcodebuild -downloadComponent MetalToolchain` to install the version matching the selected Xcode.
 
 ## After UE 5.9 finishes installing
 
@@ -27,6 +29,8 @@ python3 tools/build_mac.py
 
 The script looks in `/Users/Shared/Epic Games/UE_5.9`. For another location, pass the folder containing `Engine`, for example `python3 tools/build_mac.py --ue "/Volumes/Dev/Epic Games/UE_5.9"`. Add `--check` to check the tools and installation without compiling.
 
+If compilation causes heavy memory pressure, limit Unreal Build Tool to four concurrent jobs for that run with `UnrealBuildTool_BuildConfiguration__MaxParallelActions=4 python3 tools/build_mac.py`.
+
 Each run gets a new folder under `~/ComfyUnrealBuilds/`. The script prints its path before starting. The first launch may take a while to compile shaders.
 
 1. Unreal Automation Tool builds the four editor modules for ARM64. It skips game targets.
@@ -35,6 +39,14 @@ Each run gets a new folder under `~/ComfyUnrealBuilds/`. The script prints its p
 4. After both checks pass, it prints the path to `ComfyUnreal-0.2.0-UE5.9-Mac-arm64.zip` and writes a SHA-256 file beside it.
 
 If a step fails, check the printed folder for `build.log`, `automation.log`, `canvas.log` or the corresponding console log. Share the first error and your macOS, Xcode and UE versions. Redact personal paths and credentials. Leave `candidate.zip` alone if a test failed.
+
+## Sign in on Mac
+
+Choose **Log in → Sign in with browser** in Studio. Google and GitHub on the Cloud login page use the same flow. Sign in with the intended account in your default browser, then approve the connection you just requested. Return to Unreal, wait for Cloud to load and choose **Back to Studio**. Use **Cancel sign-in** if you chose the wrong account. **Open in browser** just opens the website.
+
+This uses the Comfy Desktop login-code flow. The Cloud page holds the PKCE verifier and uses the Firebase web client to finish sign-in. The plugin opens only the Cloud approval URL. Enterprise accounts with an SSO-only web session cannot redeem a Desktop code. Windows retains its existing popup flow.
+
+The packaged Firebase helper is built from pinned dependencies. To regenerate it, run `npm ci --ignore-scripts && node build.mjs` in `tools/mac_auth`. Run `node --test tools/test_mac_login.mjs` from the checkout to test the handoff without signing in.
 
 ## Check the editor by hand
 

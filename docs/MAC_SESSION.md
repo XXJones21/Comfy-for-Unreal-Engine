@@ -7,7 +7,8 @@ Open the cloned repository as your Codex workspace on the MacBook. Paste this in
 ## Where the last session stopped
 
 - [v0.2.0](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0) at `5b7fba8` is the Windows baseline. The published ZIP contains Windows DLLs. Start from this branch's source.
-- Commit [2a37c6f](https://github.com/XXJones21/Comfy-for-Unreal-Engine/commit/2a37c6f94e0c5054dfe899be34c1f1dbe5f98ea9) added the [Mac build helper](../tools/build_mac.py) and [setup guide](MACOS.md). The Windows session simulated the Mac commands and checked the log parser against UE 5.9 results. **Native Mac compilation, loading and UI testing remain open.**
+- Commit [2a37c6f](https://github.com/XXJones21/Comfy-for-Unreal-Engine/commit/2a37c6f94e0c5054dfe899be34c1f1dbe5f98ea9) added the [Mac build helper](../tools/build_mac.py) and [setup guide](MACOS.md). The Windows session simulated the Mac commands and checked the log parser against UE 5.9 results.
+- On Apple Silicon, the plugin built and loaded in UE 5.9.0 (build `61469031`). All 25 Unreal tests passed, including the Metal Tatami import. Canvas found all eight workflows. After [browser sign-in](MACOS.md#sign-in-on-mac), Studio displayed the signed-in account. The local Mac package is for testing and has not been notarized.
 - The Windows build passed 25 Unreal tests, the Canvas adapter check with eight workflows, backend loopback tests and a rendered Tatami import. Use these as comparison points. No Mac build artifacts or credentials are needed from the Windows machine.
 
 ## Start in the existing clone

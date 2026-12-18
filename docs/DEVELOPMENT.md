@@ -4,7 +4,7 @@
 
 ## Build from source
 
-A Git checkout or GitHub source ZIP contains the plugin source. To build it for one project, use the Windows C++ toolchain for Unreal Engine 5.9.
+A Git checkout or GitHub source ZIP contains the plugin source. On Apple Silicon, follow the [Mac build and test guide](MACOS.md). On Windows, use the C++ toolchain for Unreal Engine 5.9.
 
 1. Close the editor. Put the source in `YourProject/Plugins/ComfyUnreal` so that `ComfyUnreal.uplugin` sits directly inside that folder.
 2. Enable `ComfyUnreal` in the project and regenerate the project files.
@@ -127,7 +127,7 @@ Run these checks from the source checkout with Python 3.10 or newer and Node.js 
 ```powershell
 python -B tools/build_starter_workflows.py --check
 python -B tools/build_tatami_workflows.py --check
-node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs tools/test_template_bridge.mjs
+node --test tools/test_canvas_adapter.mjs tools/test_page_bridge.mjs tools/test_template_bridge.mjs tools/test_mac_login.mjs
 ```
 
 In a disposable editor project, enter `Automation RunTests Comfy.` in the console and check the individual results in the Output Log. Run `Automation RunTests Comfy.Editor.Tatami.Import` in a rendering editor to include texture resource checks. `-NullRHI` skips those assertions.

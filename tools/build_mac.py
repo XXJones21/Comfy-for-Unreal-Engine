@@ -27,8 +27,14 @@ def check_host(engine):
     if sys.platform != "darwin" or platform.machine() != "arm64":
         raise RuntimeError("Run on Apple Silicon using native arm64 Terminal and Python, outside Rosetta.")
     subprocess.run(["xcodebuild", "-version"], check=True)
-    for tool in ("clang", "metal", "lipo"):
+    for tool in ("clang", "lipo"):
         subprocess.run(["xcrun", "--find", tool], check=True)
+    # Xcode can resolve a stub after an update. Run the same check as UE's Metal RHI.
+    try:
+        subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-v"], check=True)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError("Metal failed to start. Check Xcode's selected developer directory and "
+                           "install the matching Metal Toolchain with xcodebuild -downloadComponent MetalToolchain.") from error
     for name in ("Build/Build.version", UAT, EDITOR,
                  "Plugins/Experimental/ToolsetRegistry/ToolsetRegistry.uplugin",
                  "Plugins/Experimental/PythonScriptPlugin/PythonScriptPlugin.uplugin"):
@@ -104,6 +110,9 @@ def build(engine, work):
     for tool in (ROOT / "tools").iterdir():
         if tool.suffix in (".py", ".mjs"):
             shutil.copy2(tool, package / "tools")
+
+    shutil.copytree(ROOT / "tools/mac_auth", package / "tools/mac_auth",
+                    ignore=shutil.ignore_patterns("node_modules", ".DS_Store"))
 
     # Exercise the contents of the ZIP with a fresh, content-only project.
     archive = work / "candidate.zip"

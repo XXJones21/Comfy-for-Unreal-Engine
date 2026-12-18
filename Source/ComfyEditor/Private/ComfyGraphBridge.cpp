@@ -35,6 +35,11 @@ void UComfyGraphBridge::Reply(const FString& CallId, bool bOk, const FString& Re
 	}
 }
 
+void UComfyGraphBridge::BrowserLogin(const FString& PageId, const FString& Phase, const FString& Code)
+{
+	if (OnBrowserLogin) OnBrowserLogin(PageId, Phase, Code);
+}
+
 void UComfyGraphBridge::Log(const FString& Message)
 {
 	UE_LOG(LogComfy, Log, TEXT("Comfy page: %s"), *Message);

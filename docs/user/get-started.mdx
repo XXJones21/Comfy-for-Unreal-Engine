@@ -12,18 +12,20 @@ If you already have Comfy Studio open, jump to [Texture Generator](#create-a-pbr
 | Requirement | Details |
 | --- | --- |
 | Unreal Engine | 5.9 |
-| Operating system | Windows. The alpha package is built for Win64 only. |
+| Operating system | Windows x64 (published ZIP) or macOS on Apple Silicon (source build). |
 | A place to run workflows | Comfy Cloud, a local ComfyUI such as Comfy Desktop or Portable, or a [configured server or deployment](../INTEGRATIONS.md#choose-a-profile). |
 
 Enabling Comfy for Unreal also enables Epic's ToolsetRegistry and Python Editor Script Plugin.
 
-The **Graph** view and the Comfy Cloud sign-in use Unreal's embedded web browser.
+The **Graph** view uses Unreal's embedded web browser. On Mac, [sign in to Comfy Cloud](../MACOS.md#sign-in-on-mac) with Google or GitHub in your default browser, then return to Studio.
 
 ## Install the plugin
 
-1. **Download the compiled plugin**
+1. **Get the plugin ZIP**
 
-   Download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP.
+   On Apple Silicon, [build the Mac ZIP](../MACOS.md). Close Unreal, extract the ZIP and continue with step 2.
+
+   On Windows, download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP.
 
    This package targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
 

@@ -54,6 +54,14 @@ private:
 	FReply OnSendToUnreal();
 	FReply OnOpenSelected();
 	FReply OnReload();
+#if PLATFORM_MAC
+	void InstallBrowserLogin();
+	void HandleBrowserLogin(const FString& PageId, const FString& Phase, const FString& Code);
+	FString LoginPageId;
+	bool bLoginReady = false;
+	bool bLoginPending = false;
+	bool bLoginFinishing = false;
+#endif
 	FReply OnOpenInBrowser();
 
 	void HandleGraph(const FString& WorkflowJson, const FString& ApiJson, const FString& Name);
