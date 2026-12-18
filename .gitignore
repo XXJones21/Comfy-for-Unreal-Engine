@@ -12,3 +12,19 @@ __pycache__/
 .DS_Store
 *.mov
 /TASK_LOG.md
+
+# Local Apple signing materials and notarization output
+*.certSigningRequest
+*.cer
+*.p8
+*.p12
+*.pfx
+*.keychain
+*.keychain-db
+*.provisionprofile
+*.mobileprovision
+candidate.zip
+submission.json
+notary-log.json
+*-Notarized.zip
+*-Notarized.zip.sha256

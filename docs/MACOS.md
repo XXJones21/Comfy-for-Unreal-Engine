@@ -13,7 +13,7 @@ This branch builds the 0.2.0 plugin for the **UE 5.9 Mac editor**. It includes t
 uname -m
 xcodebuild -version
 xcrun -sdk macosx metal -v
-git clone --branch feat/ue59-macos --single-branch https://github.com/XXJones21/Comfy-for-Unreal-Engine.git ComfyUnreal-Mac
+git clone https://github.com/XXJones21/Comfy-for-Unreal-Engine.git ComfyUnreal-Mac
 cd ComfyUnreal-Mac
 ```
 
@@ -58,3 +58,39 @@ Open the printed `Probe/ComfyProbe.uproject` in UE 5.9. The extracted plugin is 
 - For an optional live test, [make a material](user/get-started.mdx#create-a-pbr-material-with-comfy-tatami) from text and from an image. Inspect the preview and open the imported instance to adjust roughness. Cloud and partner runs can use credits.
 
 This build is for **local testing**. The script doesn't sign with a Developer ID, notarize, publish or change your other projects. For public distribution, [sign and notarize the plug-in](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and repeat the clean-install test on the downloaded archive.
+
+## Sign and notarize a tested ZIP
+
+Use a Mac with a local **Developer ID Application** certificate and its private key. In Xcode, open **Settings → Apple Accounts**, choose the paid developer team and use **Manage Certificates**. The Account Holder can [create the certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/). Distribution signatures identify the signing team publicly.
+
+### Set up each team once
+
+Choose a separate local Keychain profile per team. In Terminal, run the following command and follow Apple's prompts. For Apple Account authentication, leave the API key path blank and enter the team's ID and an [app-specific password](https://support.apple.com/en-us/102654) when prompted. Keep passwords, keys and profiles out of the repository.
+
+```sh
+xcrun notarytool store-credentials "my-team-notary"
+```
+
+### Prepare a release
+
+Use the ZIP that passed the editor tests. Compare its SHA-256 against the recorded build result. Set the two environment variables for the intended team in the current shell. Switching publishers requires changing both values, then signing the original tested ZIP again and obtaining new tickets.
+
+```sh
+export COMFY_MAC_TEAM_ID="YOURTEAMID"
+export COMFY_MAC_NOTARY_PROFILE="my-team-notary"
+python3 tools/notarize_mac.py /path/to/tested.zip \
+  --sha256 REPLACE_WITH_EXPECTED_SHA256 \
+  --output "$HOME/ComfyUnrealBuilds/release-01"
+```
+
+Choose a new output directory outside the repository for each run. The helper selects a unique valid Developer ID Application identity for the team. It signs all four arm64 libraries with secure timestamps and hardened runtime, verifies the signatures and submits only the candidate ZIP to Apple. Add `--sign-only` to stop before upload.
+
+If interrupted after signing, keep the directory intact and run the following with the original profile. An existing submission ID lets the helper wait for the same job.
+
+```sh
+python3 tools/notarize_mac.py --resume "$HOME/ComfyUnrealBuilds/release-01"
+```
+
+Review `notary-log.json` for warnings. The release ZIP and checksum are created only after Apple accepts the exact archive and returns tickets for all four modules. ZIP files and standalone libraries [cannot be stapled](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow). Test a fresh download on a second Mac with internet access before recommending the release. Publish only the final `*-Notarized.zip` and its matching `.sha256` file. Keep submission records local.
+
+Run `python3 -B -m unittest discover -s tools -p test_notarize_mac.py` for offline validation of the signing and notarization checks.

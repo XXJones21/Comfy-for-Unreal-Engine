@@ -119,7 +119,9 @@ def build(engine, work):
     project = work / "Probe/ComfyProbe.uproject"
     plugins = project.parent / "Plugins"
     plugins.mkdir(parents=True)
-    subprocess.run(["ditto", "-c", "-k", "--keepParent", package, archive], check=True)
+    # AppleDouble metadata files named ._*.dylib look like extra libraries to the signer.
+    subprocess.run(["ditto", "-c", "-k", "--norsrc", "--noextattr", "--noacl",
+                    "--keepParent", package, archive], check=True)
     subprocess.run(["ditto", "-x", "-k", archive, plugins], check=True)
     verify_plugin(plugins / "ComfyUnreal")
     project.write_text(json.dumps({"FileVersion": 3, "EngineAssociation": "5.9",
