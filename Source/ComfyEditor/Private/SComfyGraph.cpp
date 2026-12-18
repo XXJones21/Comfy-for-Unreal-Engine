@@ -35,6 +35,10 @@
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
+#if PLATFORM_MAC
+#include "Mac/ComfyMacLogin.h"
+#endif
+
 #define LOCTEXT_NAMESPACE "ComfyGraph"
 
 namespace ComfyGraphPrivate
@@ -148,6 +152,15 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 
 	Bridge.Reset(NewObject<UComfyGraphBridge>());
 	TWeakPtr<SComfyGraph> WeakThis = SharedThis(this);
+#if PLATFORM_MAC
+	if (Controls)
+	{
+		Bridge->OnBrowserLogin = [WeakThis](const FString& PageId, const FString& Phase, const FString& Code)
+		{
+			if (const auto Self = WeakThis.Pin()) Self->HandleBrowserLogin(PageId, Phase, Code);
+		};
+	}
+#endif
 	Bridge->OnGraph = [WeakThis](const FString& WorkflowJson, const FString& ApiJson, const FString& Name)
 	{
 		if (const TSharedPtr<SComfyGraph> This = WeakThis.Pin())
@@ -235,6 +248,29 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 			[
 				Button(LOCTEXT("Reload", "Reload"), FText::GetEmpty(), FOnClicked::CreateSP(this, &SComfyGraph::OnReload), true)
 			]
+#if PLATFORM_MAC
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				SNew(SBox).Padding(0, 0, 8, 0)
+				.Visibility_Lambda([this]() {
+					return Controls && !Controls->bSessionReady && !Controls->bWaitingForSession
+						? EVisibility::Visible : EVisibility::Collapsed;
+				})
+				[
+					SNew(SButton)
+					.Text_Lambda([this]() { return bLoginPending ? LOCTEXT("CancelLogin", "Cancel sign-in") : LOCTEXT("BrowserLogin", "Sign in with browser"); })
+					.ToolTipText(LOCTEXT("BrowserLoginTip", "Sign in with Google or GitHub in your default browser and approve the connection to Studio."))
+					.IsEnabled_Lambda([this]() { return bLoginReady && !bLoginFinishing && !bPageLoading && IsCloudPage(); })
+					.OnClicked_Lambda([this]() {
+						if (IsCloudPage() && bLoginReady && !bLoginFinishing)
+						{
+							Browser->ExecuteJavascript(bLoginPending ? TEXT("window.__comfyMacLogin?.cancel()") : TEXT("window.__comfyMacLogin?.start()"));
+						}
+						return FReply::Handled();
+					})
+				]
+			]
+#endif
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
 			[
 				Button(LOCTEXT("OpenInBrowser", "Open in browser"), LOCTEXT("OpenInBrowserTooltip", "Open this ComfyUI in your web browser."),
@@ -474,6 +510,11 @@ FReply SComfyGraph::OnOpenSelected()
 
 void SComfyGraph::HandleLoadStarted()
 {
+#if PLATFORM_MAC
+	if (bLoginPending) SetMessage(FText::GetEmpty(), false);
+	LoginPageId.Reset();
+	bLoginReady = bLoginPending = bLoginFinishing = false;
+#endif
 	bPageLoading = true;
 	Channel->Reset(TEXT("The Comfy page reloaded."));
 	UComfySubsystem* Comfy = UComfySubsystem::Get();
@@ -487,6 +528,72 @@ void SComfyGraph::HandleLoadStarted()
 	}
 }
 
+#if PLATFORM_MAC
+void SComfyGraph::InstallBrowserLogin()
+{
+	const auto Plugin = IPluginManager::Get().FindPlugin(TEXT("ComfyUnreal"));
+	if (!Plugin) return;
+	const FString Folder = Plugin->GetBaseDir() / TEXT("Resources/Bridge");
+	FString Login, Firebase;
+	if (!FFileHelper::LoadFileToString(Login, *(Folder / TEXT("comfy_unreal_mac_login.js"))) ||
+		!FFileHelper::LoadFileToString(Firebase, *(Folder / TEXT("firebase_signin.js"))))
+	{
+		SetMessage(LOCTEXT("MissingLogin", "Missing Mac sign-in files. Reinstall the complete plugin."), true);
+		return;
+	}
+	// Bind events to this top-level Cloud document. Other frames and previous pages cannot supply login URLs.
+	LoginPageId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	bLoginReady = bLoginPending = bLoginFinishing = false;
+	Browser->ExecuteJavascript(FString::Printf(
+		TEXT("(()=>{if(window!==top||location.origin!=='https://cloud.comfy.org')return;\n%s\n;%s('%s',ComfyFirebase.finish);})()"),
+		*Firebase, *Login, *LoginPageId));
+}
+
+void SComfyGraph::HandleBrowserLogin(const FString& PageId, const FString& Phase, const FString& Code)
+{
+	if (bPageLoading || LoginPageId.IsEmpty() || PageId != LoginPageId || !IsCloudPage()) return;
+	if (Phase == TEXT("ready"))
+	{
+		bLoginReady = true;
+		UE_LOG(LogComfy, Log, TEXT("Mac browser sign-in ready."));
+	}
+	else if (Phase == TEXT("starting") && bLoginReady && !bLoginPending)
+	{
+		bLoginPending = true;
+		SetMessage(LOCTEXT("StartingLogin", "Preparing sign-in…"), false);
+	}
+	else if (Phase == TEXT("open") && bLoginPending && !bLoginFinishing)
+	{
+		if (ComfyMacLogin::Open(Code))
+		{
+			SetMessage(LOCTEXT("ApproveLogin", "Finish signing in and approve the connection in your browser."), false);
+		}
+		else
+		{
+			Browser->ExecuteJavascript(TEXT("window.__comfyMacLogin?.cancel()"));
+			bLoginPending = false;
+			SetMessage(LOCTEXT("LaunchFailed", "Could not open your browser. Check the default browser and retry."), true);
+		}
+	}
+	else if (Phase == TEXT("finishing") && bLoginPending)
+	{
+		bLoginFinishing = true;
+		SetMessage(LOCTEXT("FinishingLogin", "Connecting your Comfy account…"), false);
+	}
+	else if (Phase == TEXT("unavailable"))
+	{
+		SetMessage(LOCTEXT("LoginUnavailable", "Wait for the Comfy Cloud login page or reload it and try again."), true);
+	}
+	else if (bLoginPending)
+	{
+		bLoginPending = bLoginFinishing = false;
+		if (Phase == TEXT("cancelled")) SetMessage(FText::GetEmpty(), false);
+		else if (Phase == TEXT("expired")) SetMessage(LOCTEXT("LoginExpired", "Sign-in expired. Start again."), true);
+		else SetMessage(LOCTEXT("LoginFailed", "Browser sign-in failed. Reload and try again."), true);
+	}
+}
+#endif
+
 void SComfyGraph::HandleLoadCompleted()
 {
 	bPageLoading = false;
@@ -494,6 +601,9 @@ void SComfyGraph::HandleLoadCompleted()
 	if (IsCloudPage() && !GetBridgeScript().IsEmpty())
 	{
 		Browser->ExecuteJavascript(GetBridgeScript());
+#if PLATFORM_MAC
+		InstallBrowserLogin();
+#endif
 	}
 	if (PendingWorkflow.IsValid())
 	{

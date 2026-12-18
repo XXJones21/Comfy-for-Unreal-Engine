@@ -33,6 +33,12 @@ public:
 	UFUNCTION()
 	void Reply(const FString& CallId, bool bOk, const FString& ResultJson, const FString& Error);
 
+	/** Mac Cloud login events. No verifier, provider credentials or session tokens cross this bridge. */
+	UFUNCTION()
+	void BrowserLogin(const FString& PageId, const FString& Phase, const FString& Code);
+
+	TFunction<void(const FString&, const FString&, const FString&)> OnBrowserLogin;
+
 	UFUNCTION()
 	void Log(const FString& Message);
 
