@@ -44,7 +44,9 @@ If a step fails, check the printed folder for `build.log`, `automation.log`, `ca
 
 Choose **Log in → Sign in with browser** in Studio. Google and GitHub on the Cloud login page use the same flow. Sign in with the intended account in your default browser, then approve the connection you just requested. Return to Unreal, wait for Cloud to load and choose **Back to Studio**. Use **Cancel sign-in** if you chose the wrong account. **Open in browser** just opens the website.
 
-This uses the Comfy Desktop login-code flow. The Cloud page holds the PKCE verifier and uses the Firebase web client to finish sign-in. The plugin opens only the Cloud approval URL. Enterprise accounts with an SSO-only web session cannot redeem a Desktop code. Windows retains its existing popup flow.
+When switching accounts, log out in Studio and wait for the login form. Choose **Sign in with browser** and check the account shown in the browser before approving. If the browser still shows the previous account, cancel the attempt, switch accounts at [Comfy Cloud](https://cloud.comfy.org/) in that browser and start a fresh sign-in from Unreal. For email, choose **Use email instead** in the browser.
+
+This uses the Comfy Desktop login-code flow. The embedded page holds the PKCE verifier. On approval, the plugin uses Cloud's own sign-in action and waits for Cloud to confirm the web session for that user before reloading. Only older pages without the web session store use the bundled Firebase client. The plugin opens only the Cloud approval URL. Enterprise accounts with an SSO-only web session cannot redeem a Desktop code. Windows retains its existing popup flow.
 
 The packaged Firebase helper is built from pinned dependencies. To regenerate it, run `npm ci --ignore-scripts && node build.mjs` in `tools/mac_auth`. Run `node --test tools/test_mac_login.mjs` from the checkout to test the handoff without signing in.
 
