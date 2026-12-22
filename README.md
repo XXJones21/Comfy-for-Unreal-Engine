@@ -1,9 +1,6 @@
 <div align="center">
 
-<h1>
-  <img src="Resources/Icons/Readme/Comfy.png" width="56" height="56" alt=""><br>
-  Comfy for Unreal
-</h1>
+<h1><img src="Resources/Icons/Readme/Comfy.png" width="56" height="56" alt=""><br>Comfy for Unreal</h1>
 
 <p>
   <strong>Turn a prompt or a photo into an editable PBR material with Comfy Tatami.</strong><br>
