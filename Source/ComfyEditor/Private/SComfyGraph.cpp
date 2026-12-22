@@ -1,6 +1,8 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "SComfyGraph.h"
+#include "ComfyBrowserProfile.h"
+#include "ComfyPrivacy.h"
 #include "ComfyCoreModule.h"
 #include "ComfyStudioAccount.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -32,11 +34,15 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
 #if PLATFORM_MAC
 #include "Mac/ComfyMacLogin.h"
+#if !WITH_CEF3
+#include "Mac/SComfyMacBrowser.h"
+#endif
 #endif
 
 #define LOCTEXT_NAMESPACE "ComfyGraph"
@@ -53,8 +59,9 @@ namespace ComfyGraphPrivate
 	static const TCHAR* SendScript = TEXT(
 		"const wf = (app.extensionManager && app.extensionManager.workflow && app.extensionManager.workflow.activeWorkflow) || (app.workflowManager && app.workflowManager.activeWorkflow);"
 		"const name = (wf && (wf.filename || wf.path)) || 'Graph';"
-		"try { const p = await app.graphToPrompt(); bridge.receivegraph(JSON.stringify(p.workflow), JSON.stringify(p.output), String(name)); }"
-		"catch (e) { bridge.reporterror('Reading the graph failed: ' + (e && e.message ? e.message : String(e))); }");
+		"const request = window.__comfySendRequest = Symbol();"
+		"try { const p = await app.graphToPrompt(); if (request === window.__comfySendRequest) bridge.receivegraph(JSON.stringify(p.workflow), JSON.stringify(p.output), String(name)); }"
+		"catch (e) { if (request === window.__comfySendRequest) bridge.reporterror('Reading the graph failed: ' + (e && e.message ? e.message : String(e))); }");
 
 	static FString Wrap(const FString& Body)
 	{
@@ -165,6 +172,9 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	{
 		if (const TSharedPtr<SComfyGraph> This = WeakThis.Pin())
 		{
+			// Only an explicit Send to Unreal can create or replace a workflow asset.
+			if (This->SendDeadline <= FPlatformTime::Seconds()) return;
+			This->SendDeadline = 0.0;
 			This->HandleGraph(WorkflowJson, ApiJson, Name);
 		}
 	};
@@ -172,6 +182,7 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	{
 		if (const TSharedPtr<SComfyGraph> This = WeakThis.Pin())
 		{
+			This->SendDeadline = 0.0;
 			This->SetMessage(FText::FromString(Text), true);
 		}
 	};
@@ -219,14 +230,17 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	{
 		return SNew(SButton).Text(Label).ToolTipText(Tooltip).OnClicked(OnClicked).IsEnabled(Enabled);
 	};
-	const TAttribute<bool> BrowserReady = TAttribute<bool>::CreateSP(this, &SComfyGraph::HasBrowser);
+	const TAttribute<bool> BrowserReady = TAttribute<bool>::CreateLambda([this]()
+	{
+		return HasBrowser() && !bPageLoading && SendDeadline == 0.0;
+	});
 
 	ChildSlot
 	[
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
 		[
-			SNew(SHorizontalBox)
+			SNew(SHorizontalBox).Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Collapsed : EVisibility::Visible; })
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 			[
 				SNew(SBox).Visibility_Lambda([Show = InArgs._ShowGraphTools]() { return Show.Get() ? EVisibility::Visible : EVisibility::Collapsed; })
@@ -286,7 +300,13 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 		]
 		+ SVerticalBox::Slot().FillHeight(1.f)
 		[
-			SAssignNew(BrowserHost, SBox)
+			SNew(SOverlay)
+			+ SOverlay::Slot()
+			[SAssignNew(BrowserHost, SBox).Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Hidden : EVisibility::Visible; })]
+			+ SOverlay::Slot().VAlign(VAlign_Center).HAlign(HAlign_Center).Padding(20)
+			[SNew(STextBlock).WrapTextAt(430).Justification(ETextJustify::Center)
+				.Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Visible : EVisibility::Collapsed; })
+				.Text(LOCTEXT("WebShield", "Streamer Mode hides embedded web pages.\nReturn to Run or turn off Streamer Mode to see the page and its account details."))]
 		]
 	];
 }
@@ -342,10 +362,23 @@ void SComfyGraph::HandleAccount(const FString& AccountJson)
 	}
 	// Ready before the subsystem hears of it, so the Cloud check it starts can use the page.
 	Channel->bSignedIn = Controls->bSessionReady && !Controls->bPending;
-	if (Channel->bSignedIn || (!Account.bSignedIn && Comfy->GetCloudAccount().bSignedIn && !Controls->bPending))
+	// A signed-in page may still be loading the workspace. Remember to open it
+	// next time, but never enable jobs until that workspace has been confirmed.
+	if (!Controls->bPending && (Account.bSignedIn || !Controls->bWaitingForSession))
 	{
-		Controls->SetRestoreSession(Channel->bSignedIn);
+		Controls->SetRestoreSession(Account.bSignedIn);
 	}
+#if PLATFORM_WINDOWS
+	// Chromium batches cookie writes. Request a flush on confirmed transitions,
+	// even if the editor is closed before the next scheduled commit.
+	if (!Controls->bPending && !Controls->bWaitingForSession &&
+		(bConfirmedLogin != Account.bSignedIn || ConfirmedWorkspace != Controls->WorkspaceId))
+	{
+		bConfirmedLogin = Account.bSignedIn;
+		ConfirmedWorkspace = Controls->WorkspaceId;
+		ComfyBrowserProfile::FlushCloud();
+	}
+#endif
 	// Send an empty account through reloads. The confirmed session will trigger a fresh Cloud probe.
 	Comfy->SetCloudAccount(Channel->bSignedIn ? Account : FComfyCloudAccount());
 }
@@ -443,6 +476,20 @@ void SComfyGraph::Activate()
 
 void SComfyGraph::ShowBrowser(const FString& Url)
 {
+	SendDeadline = 0.0;
+	const bool bCloud = Controls && FComfyStudioAccount::IsCloudUrl(Url);
+#if PLATFORM_MAC && !WITH_CEF3
+	// UE's Apple WebBrowser ignores FBrowserContextSettings and shares a single data store.
+	BrowserHost->SetContent(
+		SAssignNew(Browser, SComfyMacBrowser)
+		.InitialURL(Url)
+		.ProjectPath(FPaths::IsProjectFilePathSet() ? FPaths::GetProjectFilePath() : FPaths::ProjectDir())
+		.Cloud(bCloud)
+		.Bridge(Bridge.Get())
+		.OnLoadStarted(this, &SComfyGraph::HandleLoadStarted)
+		.OnLoadCompleted(this, &SComfyGraph::HandleLoadCompleted)
+		.OnLoadFailed(this, &SComfyGraph::HandleLoadFailed));
+#else
 	// Load the module on first use: it isn't loaded at editor start, and loading it brings up CEF.
 	IWebBrowserModule* WebBrowser = FModuleManager::Get().LoadModulePtr<IWebBrowserModule>(TEXT("WebBrowser"));
 	if (!WebBrowser || !WebBrowser->IsWebModuleAvailable())
@@ -453,16 +500,26 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 		return;
 	}
 
-	// A persistent context keeps the Comfy Cloud sign-in between sessions.
-	FBrowserContextSettings Context(TEXT("ComfyUnreal"));
-	Context.CookieStorageLocation = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Comfy") / TEXT("Browser"));
-	Context.bPersistSessionCookies = true;
-
+	IWebBrowserSingleton* Singleton = WebBrowser->GetSingleton();
 	FCreateBrowserWindowSettings Settings;
 	Settings.InitialURL = Url;
 	Settings.BrowserFrameRate = 60;
-	Settings.Context = Context;
-	const TSharedPtr<IWebBrowserWindow> Window = WebBrowser->GetSingleton()->CreateBrowserWindow(Settings);
+	Settings.bJSBindingsInMainFrameOnly = bCloud;
+	Settings.Context = ComfyBrowserProfile::ForProject(*Singleton, bCloud);
+	const TSharedPtr<IWebBrowserWindow> Window = Singleton->CreateBrowserWindow(Settings);
+	if (!Window)
+	{
+		BrowserHost->SetContent(SNew(SBox).Padding(12)[SNew(STextBlock).AutoWrapText(true)
+			.Text(LOCTEXT("BrowserFailed", "The embedded browser could not start. Close other editor instances and retry."))]);
+		Browser.Reset();
+		LoadedUrl = Url;
+		return;
+	}
+	if (bCloud && Settings.Context.IsSet() && Settings.Context->CookieStorageLocation.IsEmpty())
+	{
+		FSlateNotificationManager::Get().AddNotification(FNotificationInfo(
+			LOCTEXT("PrivateSession", "The browser cache is unavailable. Comfy Cloud sign-in will last only for this editor session.")));
+	}
 
 	BrowserHost->SetContent(
 		SAssignNew(Browser, SWebBrowser, Window)
@@ -473,6 +530,7 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 		.OnLoadStarted(this, &SComfyGraph::HandleLoadStarted)
 		.OnLoadCompleted(this, &SComfyGraph::HandleLoadCompleted));
 	Browser->BindUObject(TEXT("comfyunreal"), Bridge.Get(), true);
+#endif
 	LoadedUrl = Url;
 	bPageLoading = true;
 	SetMessage(FText::Format(LOCTEXT("Showing", "ComfyUI at {0}"), FText::FromString(Url)), false);
@@ -480,8 +538,19 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 
 FReply SComfyGraph::OnSendToUnreal()
 {
-	if (Browser.IsValid())
+	if (Browser.IsValid() && !bPageLoading && SendDeadline == 0.0)
 	{
+		SendDeadline = FPlatformTime::Seconds() + 30.0;
+		TWeakPtr<SComfyGraph> Weak = SharedThis(this);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Deadline = SendDeadline](float)
+		{
+			if (const auto Self = Weak.Pin(); Self && Self->SendDeadline == Deadline)
+			{
+				Self->SendDeadline = 0.0;
+				Self->SetMessage(LOCTEXT("SendTimeout", "Reading the graph timed out. Reload the page and try again."), true);
+			}
+			return false;
+		}), 30.0f);
 		SetMessage(LOCTEXT("Reading", "Reading the graph..."), false);
 		Browser->ExecuteJavascript(ComfyGraphPrivate::Wrap(ComfyGraphPrivate::SendScript));
 	}
@@ -508,8 +577,17 @@ FReply SComfyGraph::OnOpenSelected()
 	return FReply::Handled();
 }
 
+#if PLATFORM_MAC && !WITH_CEF3
+void SComfyGraph::HandleLoadFailed()
+{
+	HandleLoadStarted();
+	SetMessage(LOCTEXT("WebKitFailed", "Could not load the Comfy page in its isolated browser. Check the connection and reload."), true);
+}
+#endif
+
 void SComfyGraph::HandleLoadStarted()
 {
+	SendDeadline = 0.0;
 #if PLATFORM_MAC
 	if (bLoginPending) SetMessage(FText::GetEmpty(), false);
 	LoginPageId.Reset();
@@ -545,8 +623,8 @@ void SComfyGraph::InstallBrowserLogin()
 	LoginPageId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	bLoginReady = bLoginPending = bLoginFinishing = false;
 	Browser->ExecuteJavascript(FString::Printf(
-		TEXT("(()=>{if(window!==top||location.origin!=='https://cloud.comfy.org')return;\n%s\n;%s('%s',ComfyFirebase.finish);})()"),
-		*Firebase, *Login, *LoginPageId));
+		TEXT("(()=>{if(window!==top||location.origin!=='https://cloud.comfy.org')return;\n%s\n;%s('%s',ComfyFirebase.finish,%s);})()"),
+		*Firebase, *Login, *LoginPageId, *ComfyGraphPrivate::JsString(Plugin->GetDescriptor().VersionName)));
 }
 
 void SComfyGraph::HandleBrowserLogin(const FString& PageId, const FString& Phase, const FString& Code)
@@ -675,7 +753,7 @@ void SComfyGraph::OpenTemplate(const FString& TemplateId)
 	const FName Backend = Comfy->GetActiveBackend();
 	const double Deadline = FPlatformTime::Seconds() + 30.0;
 	TWeakPtr<SComfyGraph> WeakThis = SharedThis(this);
-	TWeakPtr<SWebBrowser> Target = Browser;
+	TWeakPtr<SComfyGraphBrowser> Target = Browser;
 	PendingWorkflow.Reset();
 	bOpeningTemplate = true;
 	SetMessage(LOCTEXT("OpeningTemplate", "Opening Tatami in a new workflow tab…"), false);
@@ -733,6 +811,7 @@ FReply SComfyGraph::OnOpenInBrowser()
 
 bool SComfyGraph::HandleCreateWindow(const TWeakPtr<IWebBrowserWindow>& NewWindow, const TWeakPtr<IWebBrowserPopupFeatures>& Features)
 {
+	if (ComfyPrivacy::Enabled()) return false;
 	const TSharedPtr<IWebBrowserWindow> NewWindowPinned = NewWindow.Pin();
 	if (!NewWindowPinned.IsValid())
 	{
@@ -750,6 +829,7 @@ bool SComfyGraph::HandleCreateWindow(const TWeakPtr<IWebBrowserWindow>& NewWindo
 		.SupportsMinimize(false);
 	PopupWindow->SetContent(
 		SNew(SWebBrowser, NewWindowPinned)
+		.Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Hidden : EVisibility::Visible; })
 		.ShowControls(false)
 		.ShowAddressBar(false)
 		.OnCreateWindow(this, &SComfyGraph::HandleCreateWindow)

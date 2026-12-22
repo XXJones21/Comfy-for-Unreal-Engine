@@ -76,8 +76,8 @@ struct COMFYCORE_API FComfyBackendProfile
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta = (EditCondition = "Kind == EComfyBackendKind::Local", EditConditionHides))
 	bool bFindLocalComfy = true;
 
-	/** Environment variable that holds this backend's API key. Checked before the per-user key in Editor Preferences. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	/** Shared project setting. Enter a variable name only, never a secret. Paste a key in the private API Key field instead. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta = (DisplayName = "API Key Environment Variable Name"))
 	FString ApiKeyEnvironmentVariable = TEXT("COMFY_API_KEY");
 
 	/** Send the Comfy account key with local runs so partner (API) nodes work. */
@@ -110,6 +110,8 @@ enum class EComfyJobState : uint8
 	Succeeded,
 	Failed,
 	Canceled,
+	/** No local work is running. A known remote request can be checked again without submitting. */
+	Interrupted,
 };
 
 UENUM(BlueprintType)
@@ -490,6 +492,9 @@ struct COMFYCORE_API FComfyCloudAccount
 	/** The active workspace when it's a team one; empty for a personal workspace. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
 	FString Workspace;
+
+	/** Stable workspace identity for matching page-backed runs. Never display or serialize it in a project manifest. */
+	FString WorkspaceId;
 
 	/** Free runs left this period, or -1 when the account has no free-run allowance. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")

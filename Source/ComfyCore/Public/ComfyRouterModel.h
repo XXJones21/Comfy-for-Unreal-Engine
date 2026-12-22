@@ -15,6 +15,8 @@ struct COMFYCORE_API FComfyRouterOutput
 	FString ContentType;
 	FString Url;
 	TArray<uint8> Bytes;
+	/** Recognized artwork and PBR channel names only, never provider metadata. */
+	FString ImageRole;
 };
 
 /** Offline adapters for the OpenAPI document returned by Get Router Model Schema. */

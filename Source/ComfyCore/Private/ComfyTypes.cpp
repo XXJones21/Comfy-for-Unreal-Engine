@@ -1,53 +1,91 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfyTypes.h"
+#include "ComfyOutputs.h"
 #include "Misc/Paths.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+
+namespace ComfyFormat
+{
+	struct FFormat
+	{
+		const TCHAR* Extension;
+		const TCHAR* Mime;
+		EComfyOutputKind Kind;
+	};
+
+	// A single allowlist for URL paths, upload MIME types and Router downloads.
+	// The first row for a MIME is the default for inline and extensionless results.
+	static constexpr FFormat Formats[] = {
+		{ TEXT("png"), TEXT("image/png"), EComfyOutputKind::Image },
+		{ TEXT("jpg"), TEXT("image/jpeg"), EComfyOutputKind::Image },
+		{ TEXT("jpeg"), TEXT("image/jpeg"), EComfyOutputKind::Image },
+		{ TEXT("webp"), TEXT("image/webp"), EComfyOutputKind::Image },
+		{ TEXT("exr"), TEXT("image/x-exr"), EComfyOutputKind::Image },
+		{ TEXT("tga"), TEXT("image/x-tga"), EComfyOutputKind::Image },
+		{ TEXT("bmp"), TEXT("image/bmp"), EComfyOutputKind::Image },
+		{ TEXT("wav"), TEXT("audio/wav"), EComfyOutputKind::Audio },
+		{ TEXT("aiff"), TEXT("audio/aiff"), EComfyOutputKind::Audio },
+		{ TEXT("aif"), TEXT("audio/aiff"), EComfyOutputKind::Audio },
+		{ TEXT("flac"), TEXT("audio/flac"), EComfyOutputKind::Audio },
+		{ TEXT("mp3"), TEXT("audio/mpeg"), EComfyOutputKind::Audio },
+		{ TEXT("ogg"), TEXT("audio/ogg"), EComfyOutputKind::Audio },
+		{ TEXT("opus"), TEXT("audio/opus"), EComfyOutputKind::Audio },
+		{ TEXT("glb"), TEXT("model/gltf-binary"), EComfyOutputKind::Mesh },
+		{ TEXT("gltf"), TEXT("model/gltf+json"), EComfyOutputKind::Mesh },
+		{ TEXT("fbx"), TEXT("application/x-fbx"), EComfyOutputKind::Mesh },
+		{ TEXT("obj"), TEXT("model/obj"), EComfyOutputKind::Mesh },
+		{ TEXT("usd"), TEXT("model/vnd.usd"), EComfyOutputKind::Mesh },
+		{ TEXT("usdz"), TEXT("model/vnd.usdz+zip"), EComfyOutputKind::Mesh },
+		{ TEXT("stl"), TEXT("model/stl"), EComfyOutputKind::Mesh },
+		{ TEXT("mp4"), TEXT("video/mp4"), EComfyOutputKind::Video },
+		{ TEXT("webm"), TEXT("video/webm"), EComfyOutputKind::Video },
+		{ TEXT("mov"), TEXT("video/quicktime"), EComfyOutputKind::Video },
+		{ TEXT("gif"), TEXT("image/gif"), EComfyOutputKind::Video },
+		{ TEXT("txt"), TEXT("text/plain"), EComfyOutputKind::Text },
+		{ TEXT("json"), TEXT("application/json"), EComfyOutputKind::Text },
+	};
+
+	static const FFormat* Find(const FString& FileName)
+	{
+		const FString Ext = FPaths::GetExtension(FileName).ToLower();
+		for (const auto& Format : Formats)
+			if (Ext == Format.Extension) return &Format;
+		return nullptr;
+	}
+}
+
+FString ComfyOutputs::ExtensionFromContentType(const FString& ContentType)
+{
+	FString Type = ContentType.ToLower();
+	int32 Params;
+	if (Type.FindChar(TEXT(';'), Params)) Type.LeftInline(Params);
+	Type.TrimStartAndEndInline();
+	for (const auto& Format : ComfyFormat::Formats)
+		if (Type == Format.Mime) return Format.Extension;
+	if (Type == TEXT("model/fbx") || Type == TEXT("model/x-fbx")) return TEXT("fbx");
+	if (Type == TEXT("application/sla") || Type == TEXT("model/x-stl")) return TEXT("stl");
+	if (Type == TEXT("audio/x-wav") || Type == TEXT("audio/wave")) return TEXT("wav");
+	if (Type == TEXT("audio/x-aiff")) return TEXT("aiff");
+	if (Type == TEXT("audio/mp3")) return TEXT("mp3");
+	if (Type == TEXT("audio/x-flac")) return TEXT("flac");
+	if (Type == TEXT("image/jpg")) return TEXT("jpg");
+	return TEXT("bin");
+}
 
 namespace ComfyTypes
 {
 	EComfyOutputKind KindFromFileName(const FString& FileName)
 	{
-		const FString Ext = FPaths::GetExtension(FileName).ToLower();
-		if (Ext == TEXT("png") || Ext == TEXT("jpg") || Ext == TEXT("jpeg") || Ext == TEXT("webp") || Ext == TEXT("exr") || Ext == TEXT("tga") || Ext == TEXT("bmp"))
-		{
-			return EComfyOutputKind::Image;
-		}
-		if (Ext == TEXT("wav") || Ext == TEXT("flac") || Ext == TEXT("mp3") || Ext == TEXT("ogg") || Ext == TEXT("opus"))
-		{
-			return EComfyOutputKind::Audio;
-		}
-		if (Ext == TEXT("glb") || Ext == TEXT("gltf") || Ext == TEXT("fbx") || Ext == TEXT("obj") || Ext == TEXT("usd") || Ext == TEXT("usdz"))
-		{
-			return EComfyOutputKind::Mesh;
-		}
-		if (Ext == TEXT("mp4") || Ext == TEXT("webm") || Ext == TEXT("mov") || Ext == TEXT("gif"))
-		{
-			return EComfyOutputKind::Video;
-		}
-		if (Ext == TEXT("txt") || Ext == TEXT("json"))
-		{
-			return EComfyOutputKind::Text;
-		}
-		return EComfyOutputKind::File;
+		const auto* Format = ComfyFormat::Find(FileName);
+		return Format ? Format->Kind : EComfyOutputKind::File;
 	}
 
 	FString ContentTypeFromFileName(const FString& FileName)
 	{
-		const FString Ext = FPaths::GetExtension(FileName).ToLower();
-		if (Ext == TEXT("png")) return TEXT("image/png");
-		if (Ext == TEXT("jpg") || Ext == TEXT("jpeg")) return TEXT("image/jpeg");
-		if (Ext == TEXT("webp")) return TEXT("image/webp");
-		if (Ext == TEXT("exr")) return TEXT("image/x-exr");
-		if (Ext == TEXT("wav")) return TEXT("audio/wav");
-		if (Ext == TEXT("flac")) return TEXT("audio/flac");
-		if (Ext == TEXT("mp3")) return TEXT("audio/mpeg");
-		if (Ext == TEXT("ogg")) return TEXT("audio/ogg");
-		if (Ext == TEXT("glb")) return TEXT("model/gltf-binary");
-		if (Ext == TEXT("gltf")) return TEXT("model/gltf+json");
-		if (Ext == TEXT("mp4")) return TEXT("video/mp4");
-		return TEXT("application/octet-stream");
+		const auto* Format = ComfyFormat::Find(FileName);
+		return Format ? Format->Mime : TEXT("application/octet-stream");
 	}
 
 	const TCHAR* StateToString(EComfyJobState State)
@@ -62,13 +100,15 @@ namespace ComfyTypes
 		case EComfyJobState::Succeeded: return TEXT("Succeeded");
 		case EComfyJobState::Failed: return TEXT("Failed");
 		case EComfyJobState::Canceled: return TEXT("Canceled");
+		case EComfyJobState::Interrupted: return TEXT("Interrupted");
 		}
 		return TEXT("Unknown");
 	}
 
 	bool IsTerminal(EComfyJobState State)
 	{
-		return State == EComfyJobState::Succeeded || State == EComfyJobState::Failed || State == EComfyJobState::Canceled;
+		return State == EComfyJobState::Succeeded || State == EComfyJobState::Failed
+			|| State == EComfyJobState::Canceled || State == EComfyJobState::Interrupted;
 	}
 
 	FString NormalizeCategory(const FString& Category)
@@ -201,5 +241,6 @@ FString FComfyCloudAccount::Describe() const
 bool FComfyCloudAccount::operator==(const FComfyCloudAccount& Other) const
 {
 	return bSignedIn == Other.bSignedIn && DisplayName == Other.DisplayName && Email == Other.Email && Workspace == Other.Workspace
+		&& WorkspaceId == Other.WorkspaceId
 		&& FreeRunsRemaining == Other.FreeRunsRemaining && FreeRunsAllowance == Other.FreeRunsAllowance && Credits == Other.Credits;
 }

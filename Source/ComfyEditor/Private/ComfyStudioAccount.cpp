@@ -19,6 +19,7 @@ void FComfyStudioAccount::SetRestoreSession(bool bRestore)
 	if (RestoreSession() != bRestore)
 	{
 		GConfig->SetBool(TEXT("Comfy.Studio"), TEXT("RestoreCloudSession"), bRestore, GEditorPerProjectIni);
+		GConfig->Flush(false, GEditorPerProjectIni);
 	}
 }
 
@@ -36,7 +37,9 @@ bool FComfyStudioAccount::ReadReport(const TSharedPtr<FJsonObject>& Json, FComfy
 	Out.bSignedIn = bSignedIn;
 	bool bReady = false;
 	bSessionReady = bSignedIn && Json->TryGetBoolField(TEXT("sessionReady"), bReady) && bReady;
-	bWaitingForSession = bSignedIn && !bSessionReady;
+	bool bRestoring = false;
+	Json->TryGetBoolField(TEXT("restoring"), bRestoring);
+	bWaitingForSession = !bSessionReady && (bSignedIn || bRestoring);
 	Out.UpdatedAt = FDateTime::UtcNow();
 	WorkspaceId.Reset();
 	Workspaces.Reset();
@@ -50,6 +53,7 @@ bool FComfyStudioAccount::ReadReport(const TSharedPtr<FJsonObject>& Json, FComfy
 		Json->TryGetNumberField(TEXT("freeRunsAllowance"), Out.FreeRunsAllowance);
 		bHasCredits = Json->TryGetNumberField(TEXT("credits"), Out.Credits);
 		Json->TryGetStringField(TEXT("workspaceId"), WorkspaceId);
+		Out.WorkspaceId = WorkspaceId;
 		Json->TryGetBoolField(TEXT("canSignOut"), bCanSignOut);
 		Json->TryGetBoolField(TEXT("canSwitchWorkspace"), bCanSwitchWorkspace);
 
@@ -79,7 +83,7 @@ bool FComfyStudioAccount::ReadReport(const TSharedPtr<FJsonObject>& Json, FComfy
 	}
 	// A switch can span a full page reload. Ignore intermediate reports until the page confirms it.
 	if (bPending && (Json->HasField(TEXT("actionError")) ||
-		(PendingWorkspace.IsEmpty() ? !bSignedIn : (bSessionReady && WorkspaceId == PendingWorkspace))))
+		(PendingWorkspace.IsEmpty() ? (!bSignedIn && !bWaitingForSession) : (bSessionReady && WorkspaceId == PendingWorkspace))))
 	{
 		bPending = false;
 		PendingWorkspace.Reset();

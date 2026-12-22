@@ -192,6 +192,11 @@ void FComfyApiV2Backend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& G
 	}
 	const ComfyHttp::FHeaders Headers = ComfyApiV2::WriteHeaders(Profile, AuthHeaders());
 	Job->IdempotencyKey = Headers.FindChecked(TEXT("Idempotency-Key"));
+	if (Profile.Kind != EComfyBackendKind::Local && !Job->SaveRecord())
+	{
+		Callback(false, TEXT("Cannot save this request. Check the project's Saved folder. Nothing was submitted."));
+		return;
+	}
 	SubmitAttempt(Job, Body, Headers, FPlatformTime::Seconds() + 60., MoveTemp(Callback));
 }
 
@@ -233,6 +238,9 @@ void FComfyApiV2Backend::SubmitAttempt(UComfyJob* Job, const TSharedRef<FJsonObj
 			return;
 		}
 		FComfyApiV2Backend* This = static_cast<FComfyApiV2Backend*>(Pinned.Get());
+		const bool bCanceledLocally = Job->State == EComfyJobState::Canceled;
+		if (bCanceledLocally) Job->NoteLateCancellation();
+		else if (This->GetProfile().Kind != EComfyBackendKind::Local) Job->SaveRecord();
 		const TSharedPtr<FJsonObject>* Urls = nullptr;
 		FString Self = Base + TEXT("/api/v2/jobs/") + ComfyHttp::UrlEncode(Job->RemoteId);
 		FString Cancel = Self + TEXT("/cancel");
@@ -244,6 +252,7 @@ void FComfyApiV2Backend::SubmitAttempt(UComfyJob* Job, const TSharedRef<FJsonObj
 		}
 		if (!ComfyHttp::IsSameOrigin(Base, Self) || !ComfyHttp::IsSameOrigin(Base, Cancel))
 		{
+			if (bCanceledLocally) This->CancelJob(Job); // Only the canonical, trusted route.
 			Callback(false, TEXT("The backend returned invalid or cross-origin job links. Check job history before submitting again."));
 			return;
 		}
@@ -251,7 +260,7 @@ void FComfyApiV2Backend::SubmitAttempt(UComfyJob* Job, const TSharedRef<FJsonObj
 		This->CancelUrls.Add(Job->JobId, Cancel);
 		if (Job->IsFinished())
 		{
-			if (Job->State == EComfyJobState::Canceled) This->CancelJob(Job);
+			if (bCanceledLocally) This->CancelJob(Job);
 			This->SelfUrls.Remove(Job->JobId);
 			This->CancelUrls.Remove(Job->JobId);
 			return;
@@ -271,17 +280,19 @@ void FComfyApiV2Backend::SubmitAttempt(UComfyJob* Job, const TSharedRef<FJsonObj
 
 void FComfyApiV2Backend::Poll(UComfyJob* Job, FPollCallback Callback)
 {
-	const FString* Self = SelfUrls.Find(Job->JobId);
-	if (!Self)
+	FString Self = SelfUrls.FindRef(Job->JobId);
+	if (Self.IsEmpty() && !Job->RemoteId.IsEmpty())
+		Self = Profile.BaseUrl + TEXT("/api/v2/jobs/") + ComfyHttp::UrlEncode(Job->RemoteId);
+	if (Self.IsEmpty())
 	{
 		Callback(EComfyPollResult::Failed, TEXT("Lost track of the job's URL."), 0.f);
 		return;
 	}
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
-	ComfyHttp::Send(TEXT("GET"), *Self, AuthHeaders(), [WeakJob, Callback](const ComfyHttp::FResponse& Response)
+	ComfyHttp::Send(TEXT("GET"), Self, AuthHeaders(), [WeakJob, Callback, Attempt = Job->RecoveryAttempt](const ComfyHttp::FResponse& Response)
 	{
 		UComfyJob* Job = WeakJob.Get();
-		if (!Job || Job->IsFinished())
+		if (!Job || Job->IsFinished() || Job->RecoveryAttempt != Attempt)
 		{
 			return;
 		}
@@ -292,7 +303,8 @@ void FComfyApiV2Backend::Poll(UComfyJob* Job, FPollCallback Callback)
 		}
 		if (!Response.IsOk() || !Response.Json.IsValid())
 		{
-			Callback(EComfyPollResult::Failed, Response.Describe(TEXT("Checking the job")), 0.f);
+			if (Job->CanDetach()) Job->Interrupt(Response.Describe(TEXT("Checking the job")));
+			else Callback(EComfyPollResult::Failed, Response.Describe(TEXT("Checking the job")), 0.f);
 			return;
 		}
 		const TSharedPtr<FJsonObject>& J = Response.Json;
@@ -322,7 +334,7 @@ void FComfyApiV2Backend::Poll(UComfyJob* Job, FPollCallback Callback)
 			Progress.Message = FString::Printf(TEXT("Queued, position %d"), Progress.QueuePosition);
 		}
 		Job->SetProgress(Progress);
-		if (Job->IsFinished()) return;
+		if (Job->IsFinished() || Job->RecoveryAttempt != Attempt) return;
 
 		if (Result == EComfyPollResult::Pending)
 		{
@@ -338,6 +350,11 @@ void FComfyApiV2Backend::Poll(UComfyJob* Job, FPollCallback Callback)
 		}
 		if (Result == EComfyPollResult::Failed)
 		{
+			if (Status != TEXT("failed") && Status != TEXT("expired") && Job->CanDetach())
+			{
+				Job->Interrupt(TEXT("Unknown API v2 job status. Resume to check the original request."));
+				return;
+			}
 			FString Message = Status == TEXT("failed") || Status == TEXT("expired")
 				? FString::Printf(TEXT("The job %s."), *Status) : FString::Printf(TEXT("Unknown or missing API v2 job status '%s'."), *Status);
 			const TSharedPtr<FJsonObject>* Error = nullptr;
@@ -357,7 +374,7 @@ void FComfyApiV2Backend::Poll(UComfyJob* Job, FPollCallback Callback)
 
 		if (!ComfyApiV2::ParseOutputs(Job, J))
 		{
-			Callback(EComfyPollResult::Failed, TEXT("The completed job returned missing or malformed output references."), 0.f);
+			Job->FailTransfer(TEXT("The completed job returned missing or malformed output references."));
 			return;
 		}
 		Callback(EComfyPollResult::Done, FString(), 0.f);
@@ -393,8 +410,11 @@ void FComfyApiV2Backend::Download(const FComfyOutputFile& OutputFile, FResultCal
 
 void FComfyApiV2Backend::CancelJob(UComfyJob* Job)
 {
-	if (const FString* Cancel = CancelUrls.Find(Job->JobId))
+	FString Cancel = CancelUrls.FindRef(Job->JobId);
+	if (Cancel.IsEmpty() && !Job->RemoteId.IsEmpty())
+		Cancel = Profile.BaseUrl + TEXT("/api/v2/jobs/") + ComfyHttp::UrlEncode(Job->RemoteId) + TEXT("/cancel");
+	if (!Cancel.IsEmpty())
 	{
-		ComfyHttp::Send(TEXT("POST"), *Cancel, AuthHeaders(), [](const ComfyHttp::FResponse&) {});
+		ComfyHttp::Send(TEXT("POST"), Cancel, AuthHeaders(), [](const ComfyHttp::FResponse&) {});
 	}
 }

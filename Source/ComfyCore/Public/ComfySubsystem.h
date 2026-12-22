@@ -5,12 +5,14 @@
 #include "CoreMinimal.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "ComfyTypes.h"
+#include "ComfyCredits.h"
 #include "ComfySubsystem.generated.h"
 
 class UComfyJob;
 class UComfyWorkflow;
 class IComfyBackend;
 class IComfyPageChannel;
+class FJsonObject;
 
 DECLARE_DYNAMIC_DELEGATE_OneParam(FComfyBackendStatusDelegate, const FComfyBackendStatus&, Status);
 DECLARE_DYNAMIC_DELEGATE_TwoParams(FComfyTextResultDelegate, bool, bSuccess, const FString&, Text);
@@ -69,6 +71,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
 	UComfyJob* RunRouterModel(const FString& ModelId, const FString& RequestJson, UPARAM(meta = (ComfyBackend = "true")) FName Backend = NAME_None);
 
+	/** Run the hosted Tatami model. Image mode uploads the explicitly supplied local file.
+	 * Both modes produce a complete tileable PBR map set. Requires permission to spend credits. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
+	UComfyJob* RunTatamiRouter(bool bText, const FString& Prompt, int64 Seed, const FString& ImageFile,
+		UPARAM(meta = (ComfyBackend = "true")) FName Backend, bool bAllowCreditSpend);
+
 	/** Bind typed values to a Router schema before a paid request. Requires explicit spend permission. */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
 	UComfyJob* RunRouterModelFromSchema(const FString& SchemaJson, const FString& InputsJson, FName Backend, bool bAllowCreditSpend);
@@ -89,6 +97,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
 	FComfyBackendStatus GetLastStatus(UPARAM(meta = (ComfyBackend = "true")) FName Backend) const;
 
+	/** Query cached checks without sending a probe or accessing the network. */
+	bool HasStatus(FName Name) const { return Statuses.Contains(Name.IsNone() ? GetActiveBackend() : Name); }
+	bool CanUseCloudPage(const FComfyBackendProfile& Profile) const;
+
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
 	TArray<FName> GetBackendNames() const;
 
@@ -97,7 +109,7 @@ public:
 
 	/**
 	 * The profile a Backend choice on the Blueprint nodes runs on: None for Active backend, otherwise the active profile
-	 * if it's that kind, else the default backend if it is, else the first profile of that kind. When none is set up,
+	 * if it's that kind. Router requires an explicit choice when several exist. Other kinds use the default or first matching profile. When none is set up,
 	 * a name no profile has, so the run fails and says so.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
@@ -178,6 +190,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Jobs")
 	void ClearFinishedJobs();
 
+	/** Includes saved project runs beyond the recent jobs list. Omits prompts, keys and signed URLs. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Credits")
+	FString GetCreditReport(bool bCsv = false) const;
+
+	/** Save a new CSV or JSON ledger in Saved/Comfy/Reports. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Credits")
+	bool ExportCreditReport(bool bCsv, FString& OutPath) const;
+
+	/** Stop local polling only. The remote request continues running. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Jobs")
+	bool DetachJob(UComfyJob* Job, FString& Error);
+
+	/** Recheck the original remote id and collect missing outputs. Never submits a generation. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Jobs")
+	bool ResumeJob(UComfyJob* Job, FString& Error, bool bFetchVariant = false);
+
 	/** The Comfy account signed in to Comfy Studio's Comfy Cloud page, with its free runs and credits. */
 	UFUNCTION(BlueprintPure, Category = "Comfy|Backends")
 	FComfyCloudAccount GetCloudAccount() const { return CloudAccount; }
@@ -193,6 +221,10 @@ public:
 	void SetPageChannel(TSharedPtr<IComfyPageChannel> Channel);
 	TSharedPtr<IComfyPageChannel> GetPageChannel() const { return PageChannel; }
 
+	/** Named Router, actively selected Router, or the only configured Router. Never guess between accounts. */
+	bool FindRouterProfile(FName Backend, FComfyBackendProfile& OutProfile) const;
+	/** Human-readable source only. Browser identity never substitutes for an API key's workspace. */
+	FText GetBillingIdentity(FName Backend) const;
 	FString ResolveApiKey(const FComfyBackendProfile& Profile) const;
 	/** Where ResolveApiKey's key comes from; OutName is the environment variable's name for Environment. */
 	EComfyApiKeySource GetApiKeySource(const FComfyBackendProfile& Profile, FString& OutName) const;
@@ -202,6 +234,15 @@ public:
 	// C++ forms of the Router queries, which report errors as well as results.
 	void GetRouterModelSchemaNative(const FString& ModelId, TFunction<void(bool, const FString&)> OnResult, FName Backend = NAME_None);
 	void ListRouterModelsNative(const FString& Cursor, TFunction<void(bool, const FString&)> OnResult, FName Backend = NAME_None);
+
+	/** Validate and quote the actual request without running it. An unknown price can be a successful response. */
+	void QuoteRouterModelNative(const FString& ModelId, const FString& RequestJson,
+		TFunction<void(bool, const FComfyCreditQuote&, const FString&)> Done, FName Backend = NAME_None);
+	bool CheckRouterBudget(const FComfyCreditQuote& Quote, int32 Count, FString& Error) const;
+
+	/** Studio confirms the exact body once, after any image upload and before dispatch. */
+	UComfyJob* RunTatamiRouterWithQuote(bool bText, const FString& Prompt, int64 Seed, const FString& ImageFile,
+		FName Backend, bool bAllowCreditSpend, TFunction<bool(const FComfyCreditQuote&)> Confirm);
 
 	FOnComfyJobAdded OnJobAdded;
 	FOnComfyBackendStatus OnBackendStatus;
@@ -225,7 +266,9 @@ private:
 	void BroadcastCloudStatuses();
 
 	UComfyJob* NewJob(FName Backend, const FString& Title);
-	bool FindRouterProfile(FName Backend, FComfyBackendProfile& OutProfile) const;
+	void ObserveJob(UComfyJob* Job);
+	FString RecoveryScopeFor(const UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key) const;
+
 	TSharedPtr<IComfyBackend> GetOrCreateBackend(const FComfyBackendProfile& Profile);
 	void UploadInputs(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend, TArray<TPair<FString, FString>> PendingFiles, TMap<FString, TSharedPtr<class FJsonValue>> References);
 	void SubmitGraph(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend, const TMap<FString, TSharedPtr<class FJsonValue>>& References);
@@ -233,7 +276,10 @@ private:
 	void DownloadOutputs(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend, int32 Index);
 
 	void RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString StatusUrl, FString ResponseUrl, double StartSeconds);
-	void RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString ResponseUrl);
+	void SubmitRouterRequest(UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key,
+		const TSharedPtr<FJsonObject>& Body, TFunction<bool(const FComfyCreditQuote&)> Confirm = {});
+	void DispatchRouterRequest(UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key, const TSharedPtr<FJsonObject>& Body);
+	void RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString ResponseUrl, double StartSeconds);
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UComfyJob>> Jobs;
@@ -251,6 +297,8 @@ private:
 	TMap<FName, TSharedPtr<IComfyBackend>> BackendInstances;
 	TMap<FName, FString> BackendFingerprints;
 	friend class FComfyTatamiCloudTest;
+	friend class FComfyRecoveryTest;
+	friend class FComfyLoopbackTest;
 	TMap<FName, FComfyBackendStatus> Statuses;
 	FString SessionApiKey;
 	FName SessionActiveBackend;

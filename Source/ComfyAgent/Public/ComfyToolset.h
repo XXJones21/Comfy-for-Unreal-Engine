@@ -118,8 +118,8 @@ public:
 	 * @param JobId Job id of a succeeded job with an image output.
 	 * @param DestinationPath Content folder. Empty uses the project setting.
 	 * @param MaterialName Name for the material, without prefix. Empty derives one from the job.
-	 * @param bAssignToSelection Put the material on every mesh slot of the actors selected in the level.
-	 * @return JSON: {material, base_color, normal, assigned_components}
+	 * @param bAssignToSelection Apply to selected mesh components or actors. Multiple slots or instances require interactive review.
+	 * @return JSON: {material, base_color, normal, assigned_components, assignment?}
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
 	static FString CreateMaterialFromJob(const FString& JobId, const FString& DestinationPath, const FString& MaterialName, bool bAssignToSelection);
@@ -129,9 +129,9 @@ public:
 	 * workflow, waits, builds the material and optionally assigns it to the selected actors.
 	 * @param Prompt What the surface looks like, for example "weathered red brick wall".
 	 * @param Workflow Texture workflow to use. Empty picks the first workflow in the Textures category.
-	 * @param bAssignToSelection Put the material on the selected actors.
+	 * @param bAssignToSelection Apply to meshes selected at submission. Changed targets are skipped. Multiple slots or instances require interactive review.
 	 * @param bAllowCreditSpend Set true only after the user agreed to spend Comfy credits.
-	 * @return JSON: {job, material, base_color, normal, assigned_components}
+	 * @return JSON: {job, material, base_color, normal, assigned_components, assignment?}
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
 	static UAsyncFunctionResultString* GenerateMaterial(const FString& Prompt, const FString& Workflow, bool bAssignToSelection, bool bAllowCreditSpend);
@@ -151,7 +151,7 @@ public:
 	 * @return The Router's JSON listing.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UAsyncFunctionResultString* ListRouterModels(const FString& Cursor);
+	static UAsyncFunctionResultString* ListRouterModels(const FString& Cursor, const FString& Backend = TEXT(""));
 
 	/**
 	 * Get a Comfy Router model's OpenAPI document, which defines its request body.
@@ -159,18 +159,35 @@ public:
 	 * @return The model's OpenAPI JSON.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static UAsyncFunctionResultString* DescribeRouterModel(const FString& ModelId);
+	static UAsyncFunctionResultString* DescribeRouterModel(const FString& ModelId, const FString& Backend = TEXT(""));
 
 	/**
 	 * Call a Comfy Router model with its native request body. Media in the result are downloaded
 	 * as the job's outputs. Always spends Comfy credits.
 	 * @param ModelId Model id such as bfl/flux-2-pro.
 	 * @param RequestJson Request body as JSON text, shaped by DescribeRouterModel.
+	 * @param Backend Router profile from ListBackends. Empty uses the active Router or a sole configured Router.
 	 * @param bAllowCreditSpend Set true only after the user agreed to spend Comfy credits.
 	 * @return JSON of the job.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "Comfy")
-	static FString RunRouterModel(const FString& ModelId, const FString& RequestJson, bool bAllowCreditSpend);
+	static FString RunRouterModel(const FString& ModelId, const FString& RequestJson, bool bAllowCreditSpend, const FString& Backend = TEXT(""));
+
+	/** Quote one or several identical Router requests without submitting. Use the same named backend for the run. */
+	UFUNCTION(meta = (AICallable), Category = "Comfy")
+	static UAsyncFunctionResultString* EstimateRouterModel(const FString& ModelId, const FString& RequestJson, const FString& Backend, int32 Count = 1);
+
+	/** Return the local project credit ledger, separating Router charges from Cloud workflow usage. */
+	UFUNCTION(meta = (AICallable), Category = "Comfy")
+	static FString GetCreditReport();
+
+	/** Resume tracking the original request and retry missing downloads without generating again. */
+	UFUNCTION(meta = (AICallable), Category = "Comfy")
+	static FString ResumeJob(const FString& JobId);
+
+	/** Stop tracking a supported remote request locally. The service continues and can still charge for it. */
+	UFUNCTION(meta = (AICallable), Category = "Comfy")
+	static FString DetachJob(const FString& JobId);
 
 	/**
 	 * Show the Comfy Studio panel to the user.

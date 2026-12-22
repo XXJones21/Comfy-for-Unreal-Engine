@@ -2,6 +2,7 @@
 
 #include "ComfyToolset.h"
 #include "ComfyEditorLibrary.h"
+#include "ComfyReplacement.h"
 #include "ComfyJob.h"
 #include "ComfySettings.h"
 #include "ComfySubsystem.h"
@@ -233,14 +234,21 @@ FString UComfyToolset::ListBackends()
 	for (const FName Name : Subsystem->GetBackendNames())
 	{
 		FComfyBackendProfile Profile;
-		Subsystem->GetBackendProfile(Name, Profile);
-		const FComfyBackendStatus Status = Subsystem->GetLastStatus(Name);
-
 		TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
 		Entry->SetStringField(TEXT("name"), Name.ToString());
+		const bool bValid = !Name.IsNone() && Subsystem->GetBackendProfile(Name, Profile);
+		Entry->SetBoolField(TEXT("configured"), bValid);
+		if (!bValid)
+		{
+			Entry->SetStringField(TEXT("summary"), TEXT("Check the profile and give it a unique name in Project Settings."));
+			Backends.Add(MakeShared<FJsonValueObject>(Entry));
+			continue;
+		}
+		const FComfyBackendStatus Status = Subsystem->GetLastStatus(Name);
 		Entry->SetStringField(TEXT("kind"), StaticEnum<EComfyBackendKind>()->GetNameStringByValue(int64(Profile.Kind)));
 		Entry->SetStringField(TEXT("url"), Profile.BaseUrl);
 		Entry->SetBoolField(TEXT("reachable"), Status.bReachable);
+		Entry->SetStringField(TEXT("billing_source"), Subsystem->GetBillingIdentity(Name).ToString());
 		Entry->SetStringField(TEXT("summary"), Status.Summary.IsEmpty() ? FString(TEXT("not checked yet")) : Status.Summary);
 		Entry->SetBoolField(TEXT("spends_credits"), Profile.Kind != EComfyBackendKind::Local);
 		Backends.Add(MakeShared<FJsonValueObject>(Entry));
@@ -434,13 +442,16 @@ FString UComfyToolset::CreateMaterialFromJob(const FString& JobId, const FString
 		return ToolError(Message);
 	}
 	FComfyMaterialOptions Options;
+	const FComfyReplacement Targets = bAssignToSelection ? FComfyReplacement::Capture() : FComfyReplacement();
 	UMaterialInstanceConstant* Material = UComfyEditorLibrary::CreateMaterialFromJob(Job, DestinationPath, MaterialName, Options);
 	if (!Material)
 	{
 		return ToolError(FString::Printf(TEXT("Couldn't build a material from job %s. It needs to have succeeded with an image output."), *JobId));
 	}
-	const int32 Assigned = bAssignToSelection ? UComfyEditorLibrary::AssignMaterialToSelectedActors(Material) : 0;
-	return Write(MaterialJson(Material, Assigned));
+	const auto Assignment = bAssignToSelection ? Targets.Apply(Material) : FComfyReplacement::FResult();
+	const auto Object = MaterialJson(Material, Assignment.Components);
+	if (bAssignToSelection) Object->SetStringField(TEXT("assignment"), Assignment.Message.ToString());
+	return Write(Object);
 }
 
 UAsyncFunctionResultString* UComfyToolset::GenerateMaterial(const FString& Prompt, const FString& Workflow, bool bAssignToSelection, bool bAllowCreditSpend)
@@ -476,31 +487,48 @@ UAsyncFunctionResultString* UComfyToolset::GenerateMaterial(const FString& Promp
 		return ErrorResult(CreditError);
 	}
 
+	// The editor selection and the default folder can both change before this job completes.
+	const FComfyReplacement Targets = bAssignToSelection ? FComfyReplacement::Capture() : FComfyReplacement();
+	const FString Destination = GetDefault<UComfySettings>()->DefaultImportFolder;
+	if (Destination.IsEmpty()) return ErrorResult(TEXT("Choose a Comfy import folder in Project Settings first."));
 	UComfyJob* Job = Comfy()->RunWorkflowChecked(Found, { { TEXT("prompt"), Prompt } }, NAME_None, bAllowCreditSpend || !GetDefault<UComfySettings>()->bAgentsMustConfirmCreditSpend);
 	if (!Job)
 	{
 		return ErrorResult(TEXT("The job couldn't start. See the Output Log."));
 	}
 
+	Job->StudioInputs.Add(TEXT("import_destination"), Destination);
+	if (Job->IsFinished()) Job->SaveRecord();
 	UAsyncFunctionResultString* Result = NewResult();
 	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
 	const float Timeout = GetDefault<UComfySettings>()->JobTimeoutMinutes * 60.f;
-	auto Finish = [Held, Prompt, bAssignToSelection](UComfyJob* Done, bool bTimedOut)
+	auto Finish = [Held, Prompt, bAssignToSelection, Targets, Destination, Attempt = Job->RecoveryAttempt](UComfyJob* Done, bool bTimedOut)
 	{
+		if (Done && Done->RecoveryAttempt != Attempt)
+		{
+			Held->SetError(TEXT("Job tracking changed. Use CreateMaterialFromJob after recovery to review the current selection."));
+			return;
+		}
 		if (!Done || bTimedOut || !Done->Succeeded())
 		{
 			Held->SetError(Done ? FString::Printf(TEXT("The texture job %s %s: %s"), *Done->JobId, bTimedOut ? TEXT("timed out") : TEXT("failed"), *Done->ErrorMessage) : FString(TEXT("The job is gone.")));
 			return;
 		}
 		FComfyMaterialOptions Options;
-		UMaterialInstanceConstant* Material = UComfyEditorLibrary::CreateMaterialFromJob(Done, FString(), Prompt, Options);
+		UMaterialInstanceConstant* Material = UComfyEditorLibrary::CreateMaterialFromJob(Done, Destination, Prompt, Options);
 		if (!Material)
 		{
 			Held->SetError(TEXT("The job finished but building the material failed. See the Output Log."));
 			return;
 		}
-		const int32 Assigned = bAssignToSelection ? UComfyEditorLibrary::AssignMaterialToSelectedActors(Material) : 0;
-		TSharedRef<FJsonObject> Object = MaterialJson(Material, Assigned);
+		if (Done->RecoveryAttempt != Attempt || !Done->Succeeded())
+		{
+			Held->SetError(TEXT("The job changed during import. Material kept without assigning it to the level."));
+			return;
+		}
+		const auto Assignment = bAssignToSelection ? Targets.Apply(Material) : FComfyReplacement::FResult();
+		TSharedRef<FJsonObject> Object = MaterialJson(Material, Assignment.Components);
+		if (bAssignToSelection) Object->SetStringField(TEXT("assignment"), Assignment.Message.ToString());
 		Object->SetStringField(TEXT("job"), Done->JobId);
 		Held->SetValue(Write(Object));
 	};
@@ -522,30 +550,77 @@ FString UComfyToolset::ImportWorkflow(const FString& FilePath, const FString& De
 	return Workflow ? Write(WorkflowJson(Workflow, true)) : ToolError(Message);
 }
 
-UAsyncFunctionResultString* UComfyToolset::ListRouterModels(const FString& Cursor)
+UAsyncFunctionResultString* UComfyToolset::ListRouterModels(const FString& Cursor, const FString& Backend)
 {
 	UAsyncFunctionResultString* Result = NewResult();
 	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
-	Comfy()->ListRouterModelsNative(Cursor, [Held](bool bOk, const FString& Text) { bOk ? Held->SetValue(Text) : Held->SetError(Text); });
+	Comfy()->ListRouterModelsNative(Cursor, [Held](bool bOk, const FString& Text) { bOk ? Held->SetValue(Text) : Held->SetError(Text); }, BackendName(Backend));
 	return Result;
 }
 
-UAsyncFunctionResultString* UComfyToolset::DescribeRouterModel(const FString& ModelId)
+UAsyncFunctionResultString* UComfyToolset::DescribeRouterModel(const FString& ModelId, const FString& Backend)
 {
 	UAsyncFunctionResultString* Result = NewResult();
 	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
-	Comfy()->GetRouterModelSchemaNative(ModelId, [Held](bool bOk, const FString& Text) { bOk ? Held->SetValue(Text) : Held->SetError(Text); });
+	Comfy()->GetRouterModelSchemaNative(ModelId, [Held](bool bOk, const FString& Text) { bOk ? Held->SetValue(Text) : Held->SetError(Text); }, BackendName(Backend));
 	return Result;
 }
 
-FString UComfyToolset::RunRouterModel(const FString& ModelId, const FString& RequestJson, bool bAllowCreditSpend)
+FString UComfyToolset::ResumeJob(const FString& JobId)
 {
+	FString Error;
+	auto* Job = FindJob(JobId, Error);
+	return Job && Comfy()->ResumeJob(Job, Error) ? Job->ToJson() : ToolError(Error);
+}
+
+FString UComfyToolset::DetachJob(const FString& JobId)
+{
+	FString Error;
+	auto* Job = FindJob(JobId, Error);
+	return Job && Comfy()->DetachJob(Job, Error) ? Job->ToJson() : ToolError(Error);
+}
+
+FString UComfyToolset::GetCreditReport()
+{
+	return Comfy() ? Comfy()->GetCreditReport(false) : ToolError(TEXT("Comfy is unavailable."));
+}
+
+UAsyncFunctionResultString* UComfyToolset::EstimateRouterModel(const FString& ModelId, const FString& RequestJson,
+	const FString& Backend, int32 Count)
+{
+	auto* Result = NewResult();
+	FComfyBackendProfile Profile;
+	if (!Comfy() || Count < 1 || Count > 10000 || !Comfy()->FindRouterProfile(BackendName(Backend), Profile))
+	{
+		Result->SetError(TEXT("Choose a Router profile and a count of 1 to 10000."));
+		return Result;
+	}
+	TStrongObjectPtr<UAsyncFunctionResultString> Held(Result);
+	Comfy()->QuoteRouterModelNative(ModelId, RequestJson, [Held, Name = Profile.Name, Count](bool bOk, const FComfyCreditQuote& Quote, const FString& Error)
+	{
+		if (!bOk || !Comfy()) { Held->SetError(Error); return; }
+		FString Reason;
+		auto Entry = MakeShared<FJsonObject>();
+		Entry->SetField(TEXT("estimate"), Parse(Quote.ToJson(Count)));
+		Entry->SetStringField(TEXT("backend"), Name.ToString());
+		Entry->SetStringField(TEXT("billing_source"), Comfy()->GetBillingIdentity(Name).ToString());
+		Entry->SetBoolField(TEXT("within_budget"), Comfy()->CheckRouterBudget(Quote, Count, Reason));
+		if (!Reason.IsEmpty()) Entry->SetStringField(TEXT("budget_message"), Reason);
+		Held->SetValue(Write(Entry));
+	}, Profile.Name);
+	return Result;
+}
+
+FString UComfyToolset::RunRouterModel(const FString& ModelId, const FString& RequestJson, bool bAllowCreditSpend, const FString& Backend)
+{
+	FComfyBackendProfile Profile;
+	if (!Comfy() || !Comfy()->FindRouterProfile(BackendName(Backend), Profile)) return ToolError(TEXT("Select or explicitly name a Router profile from ListBackends."));
 	FString CreditError;
-	if (!CreditsAllowed(NAME_None, nullptr, bAllowCreditSpend, true, CreditError))
+	if (!CreditsAllowed(Profile.Name, nullptr, bAllowCreditSpend, true, CreditError))
 	{
 		return ToolError(CreditError);
 	}
-	UComfyJob* Job = Comfy()->RunRouterModel(ModelId, RequestJson, NAME_None);
+	UComfyJob* Job = Comfy()->RunRouterModel(ModelId, RequestJson, Profile.Name);
 	return Job ? Job->ToJson() : ToolError(TEXT("The Router call couldn't start. See the Output Log."));
 }
 

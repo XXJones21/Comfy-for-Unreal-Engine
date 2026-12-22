@@ -19,7 +19,7 @@ class COMFYCORE_API UComfySettings : public UDeveloperSettings
 public:
 	UComfySettings();
 
-	/** Services this project can run workflows on. Keys never go here; see Editor Preferences > Plugins > Comfy. */
+	/** Services this project can run workflows on. Give each profile a unique name, ignoring case. Use API Key above for a secret. Backend key variables are environment variable names only. */
 	UPROPERTY(config, EditAnywhere, Category = "Backends")
 	TArray<FComfyBackendProfile> Backends;
 
@@ -39,6 +39,19 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Advanced", meta = (ClampMin = "1", ClampMax = "240"))
 	int32 JobTimeoutMinutes = 30;
 
+	/** Limit the sum of quoted credits for a batch and other Router jobs still running. Zero disables this check. */
+	UPROPERTY(config, EditAnywhere, Category = "Credits", meta = (ClampMin = "0"))
+	double RouterBatchCreditLimit = 0;
+
+	/** Maximum number of runs in one Studio batch that can spend credits. Workflow prices can be unknown. */
+	UPROPERTY(config, EditAnywhere, Category = "Credits", meta = (ClampMin = "1", ClampMax = "16"))
+	int32 PaidWorkflowBatchLimit = 16;
+
+	/** Limit Router spending recorded in this project's 0.3 job history. Missing charges reserve the upper quote.
+	 * Zero disables the check. This local estimate cannot enforce a workspace billing limit. */
+	UPROPERTY(config, EditAnywhere, Category = "Credits", meta = (ClampMin = "0"))
+	double RouterProjectCreditLimit = 0;
+
 	/** Agents must get a person's confirmation before running workflows on backends that spend credits (Cloud, deployments, Router, or local partner nodes). */
 	UPROPERTY(config, EditAnywhere, Category = "Agents")
 	bool bAgentsMustConfirmCreditSpend = true;
@@ -48,8 +61,16 @@ public:
 	const FComfyBackendProfile* FindBackend(FName Name) const;
 };
 
+enum class EComfySavedApiKeyState : uint8
+{
+	Empty,
+	Saved,
+	Unavailable,
+	LegacyPending
+};
+
 /**
- * Per-user Comfy settings, never committed (Saved/Config/.../EditorPerProjectUserSettings.ini).
+ * Per-user Comfy preferences for this project. The API key is held by the operating system.
  * Editor Preferences > Plugins > Comfy.
  */
 UCLASS(config = EditorPerProjectUserSettings, meta = (DisplayName = "Comfy"))
@@ -62,9 +83,15 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Comfy")
 	FName ActiveBackend;
 
-	/** Your Comfy API key (comfyui-...), used for Cloud, deployments, Router and partner nodes. An environment variable named on the backend wins over this. */
-	UPROPERTY(config, EditAnywhere, Category = "Comfy", meta = (PasswordField = true))
-	FString ApiKey;
+	/** Hide account, workspace, history inputs, paths, and backend details in Comfy Studio. Live prompt editing and generated previews remain visible. */
+	UPROPERTY(config, EditAnywhere, Category = "Comfy", meta = (DisplayName = "Streamer Mode"))
+	bool bStreamerMode = false;
+
+	// Never reflect key material. INI, settings import/export and property copy must not see it.
+	static FString GetSavedApiKey();
+	static EComfySavedApiKeyState GetSavedApiKeyState();
+	static bool SaveApiKey(const FString& Key);
+	static bool ClearSavedApiKey();
 
 	virtual FName GetContainerName() const override { return TEXT("Editor"); }
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }

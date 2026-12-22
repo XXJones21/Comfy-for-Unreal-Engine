@@ -153,9 +153,12 @@ void FComfyPageBackend::Submit(UComfyJob* Job, const TSharedRef<FJsonObject>& Gr
 			return;
 		}
 		Job->RemoteId = PromptId;
+		const bool bCanceledLocally = Job->State == EComfyJobState::Canceled;
+		if (bCanceledLocally) Job->NoteLateCancellation();
+		else Job->SaveRecord();
 		if (Job->IsFinished())
 		{
-			if (TSharedPtr<IComfyBackend> Backend = WeakThis.Pin(); Backend && Job->State == EComfyJobState::Canceled)
+			if (TSharedPtr<IComfyBackend> Backend = WeakThis.Pin(); Backend && bCanceledLocally)
 			{
 				Backend->CancelJob(Job);
 			}
@@ -170,22 +173,28 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 	const TSharedPtr<IComfyPageChannel> Page = Channel.Pin();
 	if (!Page.IsValid())
 	{
-		Callback(EComfyPollResult::Failed, TEXT("Comfy Studio was closed while the job ran on Comfy Cloud. The job keeps running there; see its history in the Graph view."), 0.f);
+		if (Job->CanDetach()) Job->Interrupt(TEXT("Reopen Comfy Studio in the original workspace to resume this Cloud request."));
+		else Callback(EComfyPollResult::Failed, TEXT("Comfy Studio was closed. Check the original Cloud history."), 0.f);
 		return;
 	}
 	const TSharedRef<FJsonObject> Args = MakeShared<FJsonObject>();
 	Args->SetStringField(TEXT("prompt_id"), Job->RemoteId);
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
-	Page->Call(TEXT("status"), Write(Args), [WeakJob, Callback](bool bOk, const FString& Result, const FString& Error)
+	Page->Call(TEXT("status"), Write(Args), [WeakJob, Callback, Attempt = Job->RecoveryAttempt](bool bOk, const FString& Result, const FString& Error)
 	{
 		UComfyJob* Job = WeakJob.Get();
-		if (!Job || Job->IsFinished())
+		if (!Job || Job->IsFinished() || Job->RecoveryAttempt != Attempt)
 		{
 			return;
 		}
 		const TSharedPtr<FJsonObject> Detail = bOk ? Parse(Result) : nullptr;
 		if (!Detail.IsValid())
 		{
+			if (bOk && Job->CanDetach())
+			{
+				Job->Interrupt(TEXT("Unreadable Cloud status. Resume to check the original request."));
+				return;
+			}
 			// The page may be reloading; keep trying until the job timeout.
 			Callback(EComfyPollResult::Pending, Error, 3.f);
 			return;
@@ -207,6 +216,7 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 		}
 
 		// Comfy Cloud's jobs API: pending, in_progress, completed, failed, cancelled.
+		if (Job->IsFinished() || Job->RecoveryAttempt != Attempt) return;
 		FString State;
 		Detail->TryGetStringField(TEXT("status"), State);
 		if (State == TEXT("pending"))
@@ -254,7 +264,8 @@ void FComfyPageBackend::Poll(UComfyJob* Job, FPollCallback Callback)
 
 		if (State != TEXT("completed"))
 		{
-			Callback(EComfyPollResult::Failed, FString::Printf(TEXT("Unknown or missing Comfy Cloud job status '%s'."), *State), 0.f);
+			if (Job->CanDetach()) Job->Interrupt(TEXT("Unknown Cloud status. Resume to check the original request."));
+			else Callback(EComfyPollResult::Failed, TEXT("Unknown or missing Comfy Cloud job status."), 0.f);
 			return;
 		}
 		const TSharedPtr<FJsonObject>* NodeOutputs = nullptr;

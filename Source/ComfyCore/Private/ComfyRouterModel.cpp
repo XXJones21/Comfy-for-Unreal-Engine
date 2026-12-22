@@ -5,6 +5,7 @@
 
 #include "Backends/ComfyHttp.h"
 #include "ComfyInterface.h"
+#include "ComfyOutputs.h"
 #include "ComfyJson.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
@@ -563,7 +564,9 @@ static bool IsHttp(const FString& Text)
 static FString WithoutQuery(const FString& Url)
 {
 	int32 End;
-	return Url.FindChar(TEXT('?'), End) ? Url.Left(End) : Url;
+	FString Path = Url.FindChar(TEXT('?'), End) ? Url.Left(End) : Url;
+	if (Path.FindChar(TEXT('#'), End)) Path.LeftInline(End);
+	return Path;
 }
 
 static bool DecodeDataUri(const FString& Uri, FString& Mime, FString& Encoded, TArray<uint8>& Bytes)
@@ -677,6 +680,8 @@ static FObject Build(const FObject& Manifest, const FObject& Checked, FString& E
 
 static EComfyOutputKind KindOf(const FString& Mime, EComfyOutputKind Fallback)
 {
+	const FString Extension = ComfyOutputs::ExtensionFromContentType(Mime);
+	if (Extension != TEXT("bin")) return ComfyTypes::KindFromFileName(TEXT("output.") + Extension);
 	if (Mime.StartsWith(TEXT("image/"))) return EComfyOutputKind::Image;
 	if (Mime.StartsWith(TEXT("video/"))) return EComfyOutputKind::Video;
 	if (Mime.StartsWith(TEXT("audio/"))) return EComfyOutputKind::Audio;
@@ -692,34 +697,55 @@ static void Add(TArray<FComfyRouterOutput>& Results, FComfyRouterOutput&& Item, 
 	Results.Add(MoveTemp(Item));
 }
 
-static void Collect(const FValue& Value, const FString& Key, EComfyOutputKind Fallback, TArray<FComfyRouterOutput>& Results, int32 Depth)
+static FString ImageRole(FString Key, const FString& Parent)
+{
+	if (Key.Contains(TEXT("thumbnail")) || Key.Contains(TEXT("preview")) || Key.Contains(TEXT("cover"))
+		|| Key.Contains(TEXT("poster")) || Key.Contains(TEXT("last_frame")) || Key.Contains(TEXT("rendered_image"))) return TEXT("preview");
+	if (Key == TEXT("generated_image_url")) return TEXT("reference");
+	Key.ToLowerInline();
+	Key.RemoveFromEnd(TEXT("_url"));
+	Key.RemoveFromEnd(TEXT("_map"));
+	for (const TCHAR* Role : {TEXT("base_color"), TEXT("albedo"), TEXT("basecolor"), TEXT("diffuse"), TEXT("normal"),
+		TEXT("height"), TEXT("roughness"), TEXT("ao"), TEXT("ambient_occlusion"), TEXT("metallic"), TEXT("metalness"), TEXT("emissive")})
+		if (Key == Role) return Role;
+	return Parent;
+}
+
+static void Collect(const FValue& Value, const FString& Key, EComfyOutputKind Fallback, TArray<FComfyRouterOutput>& Results, int32 Depth, const FString& ParentRole = FString())
 {
 	if (!Value || Depth > 64) return;
 	// A queued result may repeat its control links. They are never media to download.
 	if (Key == TEXT("status_url") || Key == TEXT("cancel_url") || Key == TEXT("response_url")) return;
+	const FString Role = ImageRole(Key, ParentRole);
 	if (Key.Contains(TEXT("video"))) Fallback = EComfyOutputKind::Video;
 	else if (Key.Contains(TEXT("audio"))) Fallback = EComfyOutputKind::Audio;
 	else if (Key.Contains(TEXT("image")) || Key.Contains(TEXT("frame")) || Key == TEXT("sample")) Fallback = EComfyOutputKind::Image;
 	if (Value->Type == EJson::Object)
 	{
-		for (const auto& Pair : Value->AsObject()->Values) Collect(Pair.Value, FString(Pair.Key), Fallback, Results, Depth + 1);
+		for (const auto& Pair : Value->AsObject()->Values) Collect(Pair.Value, FString(Pair.Key), Fallback, Results, Depth + 1, Role);
 	}
 	else if (Value->Type == EJson::Array)
 	{
-		for (const FValue& Item : Value->AsArray()) Collect(Item, Key, Fallback, Results, Depth + 1);
+		for (const FValue& Item : Value->AsArray()) Collect(Item, Key, Fallback, Results, Depth + 1, Role);
 	}
 	else if (Value->Type == EJson::String)
 	{
 		const FString Text = Value->AsString();
 		FComfyRouterOutput Item;
+		Item.ImageRole = Role;
 		if (IsHttp(Text))
 		{
 			const FString Path = WithoutQuery(Text);
-			const EComfyOutputKind FromName = ComfyTypes::KindFromFileName(Path);
+			// Some providers put the format on the key and use an extensionless signed URL.
+			const FString FormatHint = TEXT("output.") + Key;
+			const bool bNamedFormat = (FPaths::GetExtension(Path).IsEmpty() || Path.EndsWith(TEXT(".bin")))
+				&& !Key.Contains(TEXT(".")) && ComfyTypes::KindFromFileName(FormatHint) == EComfyOutputKind::Mesh;
+			const FString& MediaName = bNamedFormat ? FormatHint : Path;
+			const EComfyOutputKind FromName = ComfyTypes::KindFromFileName(MediaName);
 			if (FromName == EComfyOutputKind::File && !Key.EndsWith(TEXT("url")) && !Key.EndsWith(TEXT("uri")) && !Key.EndsWith(TEXT("sample")) && !Path.EndsWith(TEXT(".bin"))) return;
 			if (FromName != EComfyOutputKind::File) Fallback = FromName;
 			Item.Url = Text;
-			Item.ContentType = ComfyTypes::ContentTypeFromFileName(Path);
+			Item.ContentType = ComfyTypes::ContentTypeFromFileName(MediaName);
 			if (Key == TEXT("sample") && Item.ContentType == TEXT("application/octet-stream")) Item.ContentType = TEXT("image/jpeg");
 		}
 		else

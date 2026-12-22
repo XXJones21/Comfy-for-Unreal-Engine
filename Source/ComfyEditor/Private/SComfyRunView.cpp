@@ -1,26 +1,29 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "SComfyRunView.h"
+#include "ComfyPrivacy.h"
 #include "ComfyStudioAccount.h"
 #include "ComfyTextureState.h"
 #include "ComfyEditorLibrary.h"
+#include "ComfyImportHistory.h"
+#include "ComfyOutputs.h"
 #include "ComfyEditorStyle.h"
 #include "ComfyJob.h"
 #include "ComfyRuntimeLibrary.h"
+#include "ComfyRunInputs.h"
 #include "ComfySettings.h"
 #include "ComfySubsystem.h"
+#include "SComfyJobs.h"
+#include "ComfyTatamiRouter.h"
 #include "ComfyWorkflow.h"
 #include "ContentBrowserModule.h"
 #include "DesktopPlatformModule.h"
 #include "DragAndDrop/AssetDragDropOp.h"
 #include "Input/DragAndDrop.h"
 #include "Editor.h"
-#include "Engine/Selection.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Components/AudioComponent.h"
-#include "Components/MeshComponent.h"
-#include "Components/StaticMeshComponent.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "HAL/PlatformProcess.h"
@@ -29,7 +32,6 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Misc/Paths.h"
 #include "SDropTarget.h"
-#include "ScopedTransaction.h"
 #include "Sound/SoundBase.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "Widgets/Images/SImage.h"
@@ -290,7 +292,7 @@ TSharedRef<SWidget> SComfyRunView::BuildPicker()
 					.Text_Lambda([this]()
 					{
 						const UComfyWorkflow* Workflow = SelectedWorkflow.Get();
-						return Workflow ? FText::FromString(FString::Printf(TEXT("%s  Â·  %s"), *TypeOf(Workflow), *OriginOf(Workflow))) : FText::Format(LOCTEXT("Available", "{0} available"), FText::AsNumber(Workflows.Num()));
+						return Workflow ? FText::FromString(FString::Printf(TEXT("%s  ·  %s"), *TypeOf(Workflow), *OriginOf(Workflow))) : FText::Format(LOCTEXT("Available", "{0} available"), FText::AsNumber(Workflows.Num()));
 					})
 				]
 			]
@@ -427,7 +429,7 @@ TSharedRef<SWidget> SComfyRunView::BuildRunsPicker()
 					{
 						return FText::GetEmpty();
 					}
-					return FText::Format(LOCTEXT("RunsSummary", "{0} {0}|plural(one=run,other=runs)  Â·  last {1}"), FText::AsNumber(Jobs.Num()), RelativeTime(RunTime(Jobs.Last())));
+					return FText::Format(LOCTEXT("RunsSummary", "{0} {0}|plural(one=run,other=runs)  ·  last {1}"), FText::AsNumber(Jobs.Num()), RelativeTime(RunTime(Jobs.Last())));
 				})
 			]
 		];
@@ -452,25 +454,12 @@ TSharedRef<SWidget> SComfyRunView::BuildRunsMenu()
 			continue;
 		}
 		const TWeakObjectPtr<UComfyJob> WeakJob = Job;
-		// The inputs it ran with, for the tooltip.
-		FString Tooltip = Job->Title;
-		for (const TPair<FString, FString>& Pair : Job->Inputs)
-		{
-			if (!Pair.Value.IsEmpty())
-			{
-				Tooltip += FString::Printf(TEXT("\n%s: %s"), *FName::NameToDisplayString(Pair.Key, false), *(Pair.Value.Len() > 80 ? Pair.Value.Left(77) + TEXT("...") : Pair.Value));
-			}
-		}
-		if (!Job->ErrorMessage.IsEmpty())
-		{
-			Tooltip += TEXT("\n\n") + Job->ErrorMessage;
-		}
 		List->AddSlot().AutoHeight().Padding(4, 1)
 		[
 			SNew(SButton)
 			.ButtonStyle(&Style(), "Comfy.Button.Ghost")
 			.ContentPadding(FMargin(6, 4))
-			.ToolTipText(FText::FromString(Tooltip))
+			.ToolTipText_Lambda([WeakJob]() { return ComfyPrivacy::RunTooltip(WeakJob.Get()); })
 			.OnClicked_Lambda([this, WeakJob]()
 			{
 				OpenRun(WeakJob.Get());
@@ -507,7 +496,7 @@ TSharedRef<SWidget> SComfyRunView::BuildRunsMenu()
 									{
 										return FText::GetEmpty();
 									}
-									return FText::FromString(StaticEnum<EComfyOutputKind>()->GetNameStringByValue(int64(Shown->Outputs[0].Kind)).Left(5).ToUpper());
+									return FText::FromString(StaticEnum<EComfyOutputKind>()->GetNameStringByValue(int64(ComfyOutputs::Primary(Shown)->Kind)).Left(5).ToUpper());
 								})
 							]
 						]
@@ -518,7 +507,8 @@ TSharedRef<SWidget> SComfyRunView::BuildRunsMenu()
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight()
 					[
-						SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").OverflowPolicy(ETextOverflowPolicy::Ellipsis).Text(FText::FromString(Job->Title))
+						SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+						.Text_Lambda([WeakJob]() { return !WeakJob.IsValid() || ComfyPrivacy::Enabled() ? LOCTEXT("PrivateHistory", "Project run") : FText::FromString(WeakJob->Title); })
 					]
 					+ SVerticalBox::Slot().AutoHeight()
 					[
@@ -541,11 +531,11 @@ TSharedRef<SWidget> SComfyRunView::BuildRunsMenu()
 							if (!Shown->IsFinished())
 							{
 								return Shown->Progress.Fraction >= 0.f
-									? FText::Format(LOCTEXT("RunRunning", "{0}  Â·  {1}"), FText::FromString(Shown->GetStateText()), FText::AsPercent(Shown->Progress.Fraction))
+									? FText::Format(LOCTEXT("RunRunning", "{0}  ·  {1}"), FText::FromString(Shown->GetStateText()), FText::AsPercent(Shown->Progress.Fraction))
 									: FText::FromString(Shown->GetStateText());
 							}
 							const FText When = RelativeTime(RunTime(Shown));
-							return Shown->Succeeded() ? When : FText::Format(LOCTEXT("RunEnded", "{0}  Â·  {1}"), When, FText::FromString(Shown->GetStateText()));
+							return Shown->Succeeded() ? When : FText::Format(LOCTEXT("RunEnded", "{0}  ·  {1}"), When, FText::FromString(Shown->GetStateText()));
 						})
 					]
 				]
@@ -582,6 +572,15 @@ UComfyWorkflow* SComfyRunView::FindWorkflowFor(const UComfyJob* Job) const
 		return Job->SourceWorkflow;
 	}
 	// A run from the project's history: by asset path, then source file, then name.
+	if (ComfyTatamiRouter::IsModel(Job->ModelId))
+	{
+		const FString Id = Job->ModelId == ComfyTatamiRouter::ModelId(true) ? TEXT("image_tatami_t2mat") : TEXT("image_tatami_i2mat");
+		for (const auto& Weak : Workflows)
+		{
+			if (Weak.IsValid() && TatamiId(Weak.Get()) == Id) return Weak.Get();
+		}
+		return nullptr;
+	}
 	for (const TWeakObjectPtr<UComfyWorkflow>& Weak : Workflows)
 	{
 		const UComfyWorkflow* Workflow = Weak.Get();
@@ -618,21 +617,7 @@ void SComfyRunView::OpenRun(UComfyJob* Job)
 	if (UComfyWorkflow* Workflow = FindWorkflowFor(Job))
 	{
 		SelectWorkflow(Workflow);
-		// Back to what it ran with, so it can run again as is or with a change. Seeds stay as set:
-		// a random one still gives a new result, and a fixed one is kept.
-		for (const FComfyWorkflowInput& Input : Workflow->Inputs)
-		{
-			const FString* Value = Job->Inputs.Find(Input.Name);
-			if (!Value || Value->IsEmpty() || Input.Type == EComfyInputType::Seed)
-			{
-				continue;
-			}
-			if (Input.Type == EComfyInputType::File && !FPaths::FileExists(*Value))
-			{
-				continue;
-			}
-			InputValues.Add(Input.Name, *Value);
-		}
+		ComfyRunInputs::Restore(Workflow->Inputs, *Job, ComfyPrivacy::Enabled(), InputValues, RandomSeeds);
 		if (IsTatamiForm())
 		{
 			RestoreTextureInputs(*Job);
@@ -688,9 +673,12 @@ TSharedPtr<SWidget> SComfyRunView::MakeWelcomeCard() const
 	const FSimpleDelegate ShowGraph = OnShowGraph;
 	auto RemoveSavedKey = [CheckBackend]()
 	{
-		UComfyUserSettings* User = GetMutableDefault<UComfyUserSettings>();
-		User->ApiKey.Reset();
-		User->SaveConfig();
+		if (!UComfyUserSettings::ClearSavedApiKey())
+		{
+			FNotificationInfo Info(LOCTEXT("ClearKeyFailed", "Could not remove this project's saved Comfy API key. Check Editor Preferences."));
+			FSlateNotificationManager::Get().AddNotification(Info);
+			return;
+		}
 		CheckBackend.ExecuteIfBound();
 	};
 	const bool bKeyFromEnvironment = Active.KeySource == EComfyApiKeySource::Environment;
@@ -710,8 +698,10 @@ TSharedPtr<SWidget> SComfyRunView::MakeWelcomeCard() const
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 					[
-						SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").AutoWrapText(true).Text(Text)
-						.ToolTipText(Tooltip.IsEmpty() ? FText::GetEmpty() : FText::FromString(Tooltip))
+						SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").AutoWrapText(true)
+						.Text_Lambda([Text, bError]() { return ComfyPrivacy::Mask(Text, bError ? LOCTEXT("PrivateDisconnect", "Not connected. Check Connections.") :
+							LOCTEXT("PrivateRefused", "Key refused. Using Cloud sign-in.")); })
+						.ToolTipText_Lambda([Tooltip]() { return ComfyPrivacy::Enabled() ? FText::GetEmpty() : FText::FromString(Tooltip); })
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(12, 0, 0, 0)
 					[
@@ -762,6 +752,16 @@ TSharedPtr<SWidget> SComfyRunView::MakeWelcomeCard() const
 			AddButton(LOCTEXT("GetDesktop", "Get Comfy Desktop"), []() { FPlatformProcess::LaunchURL(TEXT("https://www.comfy.org/download"), nullptr, nullptr); }, "Comfy.Button");
 		}
 		AddButton(LOCTEXT("ConnectUrl", "Connect to a URL..."), ShowSettings("Project", "ComfySettings"), "Comfy.Button.Ghost");
+	}
+	else if (Profile.Kind == EComfyBackendKind::Router && (Active.bApiKeyRefused || Active.KeySource == EComfyApiKeySource::None))
+	{
+		Title = LOCTEXT("RouterKeyTitle", "Connect Comfy Router");
+		Body = bKeyFromEnvironment
+			? LOCTEXT("RouterEnvRefused", "Router refused the environment key. Replace or remove it and restart Unreal.")
+			: Active.KeySource == EComfyApiKeySource::Session
+			? LOCTEXT("RouterSessionRefused", "Router refused this session's key. Clear or replace the session key first.")
+			: LOCTEXT("RouterKeyBody", "Add a valid API key for this project to run Tatami on Router. Cloud sign-in is separate.");
+		AddButton(LOCTEXT("RouterKeySettings", "API key settings"), ShowSettings("Editor", "ComfyUserSettings"), "Comfy.Button.Primary");
 	}
 	else if (Active.bNeedsSignIn && Active.bApiKeyRefused)
 	{
@@ -832,11 +832,18 @@ TSharedPtr<SWidget> SComfyRunView::MakeWelcomeCard() const
 						SNew(SVerticalBox)
 						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Title").Text(Title).AutoWrapText(true)
+							SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Title").AutoWrapText(true)
+							.Text_Lambda([Title, Kind = Profile.Kind]() { return ComfyPrivacy::Enabled() && Kind == EComfyBackendKind::Local
+								? LOCTEXT("PrivateOffline", "Local backend offline") : Title; })
 						]
 						+ SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)
 						[
-							SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").AutoWrapText(true).Text(Body).ToolTipText(BodyTooltip)
+							SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").AutoWrapText(true)
+							.Text_Lambda([Body, bKeyFromEnvironment, bRefused = Active.bApiKeyRefused]() {
+								return ComfyPrivacy::Enabled() && bKeyFromEnvironment && bRefused
+									? LOCTEXT("PrivateEnv", "The environment key was refused. Change it and restart Unreal.") : Body;
+							})
+							.ToolTipText_Lambda([BodyTooltip]() { return ComfyPrivacy::Mask(BodyTooltip, FText::GetEmpty()); })
 						]
 					]
 				]
@@ -863,7 +870,7 @@ void SComfyRunView::SelectWorkflow(UComfyWorkflow* Workflow)
 		const UComfySubsystem* Comfy = UComfySubsystem::Get();
 		for (const FComfyWorkflowInput& Input : Workflow->Inputs)
 		{
-			if (Input.Type == EComfyInputType::Seed)
+			if (ComfyRunInputs::CanVary(Input))
 			{
 				RandomSeeds.Add(Input.Name);
 			}
@@ -956,7 +963,9 @@ void SComfyRunView::RebuildForm()
 	{
 		FormBox->AddSlot().AutoHeight().Padding(0, 0, 0, 10)
 		[
-			SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").AutoWrapText(true).Text(Workflow->Description)
+			SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").AutoWrapText(true)
+				.Visibility_Lambda([bBuiltIn = Workflow->IsBuiltIn()]() { return !bBuiltIn && ComfyPrivacy::Enabled() ? EVisibility::Collapsed : EVisibility::Visible; })
+				.Text(Workflow->Description)
 		];
 	}
 	if (Workflow->Presets.Num() > 0)
@@ -968,7 +977,10 @@ void SComfyRunView::RebuildForm()
 			[
 				SNew(SButton)
 				.ButtonStyle(&Style(), "Comfy.Button")
-				.ToolTipText(FText::FromString(FString::JoinBy(Preset.Values, TEXT("\n"), [](const TPair<FString, FString>& Pair) { return Pair.Key + TEXT(": ") + Pair.Value; })))
+				.ToolTipText_Lambda([Values = Preset.Values]() {
+					return ComfyPrivacy::Enabled() ? FText::GetEmpty() : FText::FromString(FString::JoinBy(Values, TEXT("\n"),
+						[](const TPair<FString, FString>& Pair) { return Pair.Key + TEXT(": ") + Pair.Value; }));
+				})
 				.OnClicked_Lambda([this, Name = Preset.Name]()
 				{
 					TMap<FString, FString> Values;
@@ -1007,6 +1019,21 @@ void SComfyRunView::RebuildForm()
 		];
 		return;
 	}
+	if (Workflow->Inputs.ContainsByPredicate(ComfyRunInputs::CanVary))
+	{
+		FormBox->AddSlot().AutoHeight().HAlign(HAlign_Left).Padding(0, 0, 0, 8)
+		[
+			SNew(SButton)
+			.ButtonStyle(&Style(), "Comfy.Button")
+			.Text(LOCTEXT("NewVariation", "New variation"))
+			.ToolTipText(LOCTEXT("NewVariationHelp", "Choose fresh fixed seeds and keep all other inputs. Press Run when ready."))
+			.OnClicked_Lambda([this]()
+			{
+				if (SelectedWorkflow.IsValid()) ComfyRunInputs::NewVariation(SelectedWorkflow->Inputs, InputValues, RandomSeeds);
+				return FReply::Handled();
+			})
+		];
+	}
 	if (const UComfySubsystem* Comfy = UComfySubsystem::Get())
 	{
 		for (const auto& Missing : Comfy->GetMissingModels(NAME_None, Workflow, InputValues))
@@ -1026,7 +1053,11 @@ TSharedRef<SWidget> SComfyRunView::MakeInputCard(const FComfyWorkflowInput& Inpu
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 6)
 		[
-			SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Label").Text(FText::FromString(Label.ToUpper())).ToolTipText(FText::FromString(Tooltip))
+			SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Label").AutoWrapText(true)
+			.Text_Lambda([Title = FText::FromString(Label.ToUpper()), bText = Input.Type == EComfyInputType::Text || Input.Type == EComfyInputType::String]() {
+				return ComfyPrivacy::Enabled() && bText ? FText::Format(LOCTEXT("LiveInput", "{0} · visible on stream"), Title) : Title;
+			})
+			.ToolTipText_Lambda([Tooltip]() { return ComfyPrivacy::Enabled() ? FText::GetEmpty() : FText::FromString(Tooltip); })
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
@@ -1037,7 +1068,13 @@ TSharedRef<SWidget> SComfyRunView::MakeInputCard(const FComfyWorkflowInput& Inpu
 TSharedRef<SWidget> SComfyRunView::MakeInputWidget(const FComfyWorkflowInput& Input)
 {
 	const FString Name = Input.Name;
-	auto Getter = [this, Name]() { const FString* Value = InputValues.Find(Name); return FText::FromString(Value ? *Value : FString()); };
+	if (Input.bLinked)
+		return SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").Text(LOCTEXT("ConnectedInput", "Supplied by the graph"));
+	auto Getter = [this, Name, bModel = Input.Type == EComfyInputType::Model]() {
+		const FString* Value = InputValues.Find(Name);
+		if (!Value) return FText::GetEmpty();
+		return bModel ? ComfyPrivacy::ModelFile(*Value) : FText::FromString(*Value);
+	};
 	auto Setter = [this, Name](const FText& Text) { InputValues.Add(Name, Text.ToString()); };
 
 	switch (Input.Type)
@@ -1079,9 +1116,11 @@ TSharedRef<SWidget> SComfyRunView::MakeInputWidget(const FComfyWorkflowInput& In
 					{
 						RandomSeeds.Remove(Name);
 						const FString* Value = InputValues.Find(Name);
-						if (!Value || !Value->IsNumeric())
+						if (!Value || !Value->IsNumeric() || Value->StartsWith(TEXT("-")))
 						{
-							InputValues.Add(Name, LexToString(UComfyRuntimeLibrary::NewSeed()));
+							FComfyWorkflowInput Seed;
+							if (SelectedWorkflow.IsValid() && SelectedWorkflow->FindInput(Name, Seed))
+								InputValues.Add(Name, ComfyWorkflowInputs::NewSeed(Seed));
 						}
 					}
 				})
@@ -1094,17 +1133,17 @@ TSharedRef<SWidget> SComfyRunView::MakeInputWidget(const FComfyWorkflowInput& In
 		return SNew(SSpinBox<int32>)
 			.Value_Lambda([this, Name]() { const FString* Value = InputValues.Find(Name); return Value ? FCString::Atoi(**Value) : 0; })
 			.OnValueChanged_Lambda([this, Name](int32 Value) { InputValues.Add(Name, LexToString(Value)); })
-			.MinValue(TOptional<int32>())
-			.MaxValue(TOptional<int32>())
-			.Delta(1);
+			.MinValue(Input.bHasMin ? TOptional<int32>(FMath::CeilToInt32(FMath::Clamp(Input.Min, double(MIN_int32), double(MAX_int32)))) : TOptional<int32>())
+			.MaxValue(Input.bHasMax ? TOptional<int32>(FMath::FloorToInt32(FMath::Clamp(Input.Max, double(MIN_int32), double(MAX_int32)))) : TOptional<int32>())
+			.Delta(Input.Step >= 1 && Input.Step <= MAX_int32 ? int32(Input.Step) : 1);
 
 	case EComfyInputType::Float:
 		return SNew(SSpinBox<float>)
 			.Value_Lambda([this, Name]() { const FString* Value = InputValues.Find(Name); return Value ? FCString::Atof(**Value) : 0.f; })
 			.OnValueChanged_Lambda([this, Name](float Value) { InputValues.Add(Name, FString::SanitizeFloat(Value)); })
-			.MinValue(TOptional<float>())
-			.MaxValue(TOptional<float>())
-			.Delta(0.05f);
+			.MinValue(Input.bHasMin ? TOptional<float>(float(Input.Min)) : TOptional<float>())
+			.MaxValue(Input.bHasMax ? TOptional<float>(float(Input.Max)) : TOptional<float>())
+			.Delta(Input.Step > 0 ? float(Input.Step) : .05f);
 
 	case EComfyInputType::Bool:
 		return SNew(SCheckBox)
@@ -1131,7 +1170,9 @@ TSharedRef<SWidget> SComfyRunView::MakeInputWidget(const FComfyWorkflowInput& In
 			TSharedRef<SWidget> Combo = SNew(SComboBox<TSharedPtr<FString>>)
 				.OptionsSource(Options.Get())
 				.IsEnabled(!Choices.IsEmpty())
-				.OnGenerateWidget_Lambda([](TSharedPtr<FString> Item) { return SNew(STextBlock).Text(FText::FromString(*Item)); })
+				.OnGenerateWidget_Lambda([bModel = Input.Type == EComfyInputType::Model](TSharedPtr<FString> Item) {
+					return SNew(STextBlock).Text(bModel ? ComfyPrivacy::ModelFile(*Item) : FText::FromString(*Item));
+				})
 				.OnSelectionChanged_Lambda([this, Name](TSharedPtr<FString> Item, ESelectInfo::Type)
 				{
 					if (!Item.IsValid()) return;
@@ -1157,10 +1198,13 @@ TSharedRef<SWidget> SComfyRunView::MakeInputWidget(const FComfyWorkflowInput& In
 					.TextStyle(&Style(), "Comfy.Text.Error")
 					.AutoWrapText(true)
 					.Visibility_Lambda([IsMissing]() { return IsMissing() ? EVisibility::Visible : EVisibility::Collapsed; })
-					.Text(Download.Folder.IsEmpty()
-						? FText::Format(LOCTEXT("ModelMissing", "Not found on this backend: {0}. Pick another file above."), FText::FromString(Wanted))
-						: FText::Format(LOCTEXT("ModelMissingFolder", "Not found on this backend: {0} ({1}). It goes in ComfyUI/models/{2}."),
-							FText::FromString(Wanted), FText::FromString(Download.Size), FText::FromString(Download.Folder)))
+					.Text_Lambda([Download, Wanted]() {
+						if (ComfyPrivacy::Enabled()) return LOCTEXT("PrivateMissing", "Required model missing. Choose an available file.");
+						return Download.Folder.IsEmpty()
+							? FText::Format(LOCTEXT("ModelMissing", "Not found on this backend: {0}. Pick another file above."), FText::FromString(Wanted))
+							: FText::Format(LOCTEXT("ModelMissingFolder", "Not found on this backend: {0} ({1}). It goes in ComfyUI/models/{2}."),
+								FText::FromString(Wanted), FText::FromString(Download.Size), FText::FromString(Download.Folder));
+					})
 				]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0).HAlign(HAlign_Left)
 				[
@@ -1197,6 +1241,7 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 {
 	const FString Name = Input.Name;
 	const bool bViewport = Input.Source.Equals(TEXT("ViewportCapture"), ESearchCase::IgnoreCase);
+	const bool bImage = ComfyWorkflowInputs::IsImage(Input);
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
@@ -1215,16 +1260,7 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 				if (Operation.IsValid() && Operation->IsOfType<FExternalDragOperation>())
 				{
 					const TArray<FString>& Files = StaticCastSharedPtr<FExternalDragOperation>(Operation)->GetFiles();
-					if (Files.Num() > 0)
-					{
-						static const TSet<FString> ImageExtensions = {TEXT("png"), TEXT("jpg"), TEXT("jpeg"), TEXT("webp"), TEXT("bmp"), TEXT("tif"), TEXT("tiff")};
-						if (IsTatamiForm() && !ImageExtensions.Contains(FPaths::GetExtension(Files[0]).ToLower()))
-						{
-							SetStatus(LOCTEXT("TatamiImageFile", "Drop a PNG, JPEG, WebP, BMP or TIFF image."), true);
-							return FReply::Handled();
-						}
-						InputValues.Add(Name, Files[0]);
-					}
+					if (Files.Num() > 0) SetFileInputPath(Name, Files[0]);
 				}
 				else if (Operation.IsValid() && Operation->IsOfType<FAssetDragDropOp>())
 				{
@@ -1246,10 +1282,11 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 					.TextStyle(&Style(), "Comfy.Text.Muted")
 					.Justification(ETextJustify::Center)
 					.AutoWrapText(true)
-					.Text_Lambda([this, Name]()
+					.Text_Lambda([this, Name, bImage]()
 					{
 						const FString* Value = InputValues.Find(Name);
-						return Value && !Value->IsEmpty() ? FText::FromString(FPaths::GetCleanFilename(*Value)) : IsTatamiForm()
+						if (Value && !Value->IsEmpty() && ComfyPrivacy::Enabled()) return LOCTEXT("PrivateFile", "File selected");
+						return Value && !Value->IsEmpty() ? FText::FromString(FPaths::GetCleanFilename(*Value)) : bImage
 							? LOCTEXT("TatamiDropHere", "Drop a texture or image file here")
 							: LOCTEXT("DropHere", "Drop a texture, mesh or file here");
 					})
@@ -1261,11 +1298,11 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)
 			[
-				Button(LOCTEXT("UseSelection", "Use selection"), FOnClicked::CreateLambda([this, Name]()
+				Button(LOCTEXT("UseSelection", "Use selection"), FOnClicked::CreateLambda([this, Name, bImage]()
 				{
 					TArray<FAssetData> Selected;
 					FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser").Get().GetSelectedAssets(Selected);
-					if (IsTatamiForm())
+					if (bImage)
 					{
 						const auto* Texture = Selected.FindByPredicate([](const FAssetData& Data) { return Data.IsInstanceOf(UTexture2D::StaticClass()); });
 						SetFileFromAsset(Name, Texture ? Texture->GetAsset() : nullptr);
@@ -1293,22 +1330,24 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 					}
 					else
 					{
-						InputValues.Add(Name, Path);
+						SetFileInputPath(Name, Path);
 					}
 					return FReply::Handled();
 				}), bViewport ? FName("Comfy.Button.Primary") : FName("Comfy.Button"))
 			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
-				Button(LOCTEXT("Browse", "Browse..."), FOnClicked::CreateLambda([this, Name]()
+				Button(LOCTEXT("Browse", "Browse..."), FOnClicked::CreateLambda([this, Name, bImage]()
 				{
 					TArray<FString> Files;
 					IDesktopPlatform* Platform = FDesktopPlatformModule::Get();
 					const void* Parent = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared());
-					const FString Filter = IsTatamiForm() ? TEXT("Images|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff") : TEXT("All files (*.*)|*.*");
+					const FString Filter = !bImage ? TEXT("All files (*.*)|*.*")
+						: !IsTatamiForm() ? TEXT("Images|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff;*.gif") : UsingRouter()
+						? TEXT("Images|*.png;*.jpg;*.jpeg;*.webp") : TEXT("Images|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff");
 					if (Platform && Platform->OpenFileDialog(Parent, TEXT("Choose input file"), FPaths::ProjectDir(), TEXT(""), Filter, EFileDialogFlags::None, Files) && Files.Num() > 0)
 					{
-						InputValues.Add(Name, FPaths::ConvertRelativePathToFull(Files[0]));
+						SetFileInputPath(Name, FPaths::ConvertRelativePathToFull(Files[0]));
 					}
 					return FReply::Handled();
 				}))
@@ -1316,10 +1355,37 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 		];
 }
 
+void SComfyRunView::SetFileInputPath(const FString& Name, const FString& Path)
+{
+	FComfyWorkflowInput Input;
+	if (!SelectedWorkflow.IsValid() || !SelectedWorkflow->FindInput(Name, Input)) return;
+	if (IsTatamiForm())
+	{
+		static const TSet<FString> RouterImages = {TEXT("png"), TEXT("jpg"), TEXT("jpeg"), TEXT("webp")};
+		const FString Ext = FPaths::GetExtension(Path).ToLower();
+		if (Ext == TEXT("gif") || (UsingRouter() && !RouterImages.Contains(Ext)))
+		{
+			SetStatus(UsingRouter() ? LOCTEXT("RouterImageFile", "Drop a PNG, JPEG or WebP image.")
+				: LOCTEXT("TatamiImageFile", "Drop a PNG, JPEG, WebP, BMP or TIFF image."), true);
+			return;
+		}
+	}
+	FString Error;
+	if (!ComfyWorkflowInputs::ValidateFile(Input, Path, Error))
+	{
+		SetStatus(FText::FromString(Error), true);
+		return;
+	}
+	InputValues.Add(Name, Path);
+	SetStatus(FText::GetEmpty(), false);
+}
+
 void SComfyRunView::SetFileFromAsset(const FString& Name, UObject* Asset)
 {
 	FString Error;
-	if (IsTatamiForm() && !Cast<UTexture2D>(Asset))
+	FComfyWorkflowInput Input;
+	if (!SelectedWorkflow.IsValid() || !SelectedWorkflow->FindInput(Name, Input)) return;
+	if (ComfyWorkflowInputs::IsImage(Input) && !Cast<UTexture2D>(Asset))
 	{
 		SetStatus(LOCTEXT("TatamiSource", "Choose a 2D texture in the Content Browser or drop an image file."), true);
 		return;
@@ -1330,7 +1396,7 @@ void SComfyRunView::SetFileFromAsset(const FString& Name, UObject* Asset)
 		SetStatus(FText::FromString(Error), true);
 		return;
 	}
-	InputValues.Add(Name, Path);
+	SetFileInputPath(Name, Path);
 }
 
 TSharedRef<SWidget> SComfyRunView::BuildOptionsCard()
@@ -1369,8 +1435,9 @@ TSharedRef<SWidget> SComfyRunView::BuildOptionsCard()
 		[
 			SNew(SEditableTextBox)
 			.ToolTipText(LOCTEXT("SaveToTooltip", "Content folder for imported assets"))
-			.Text_Lambda([this]() { return FText::FromString(DestinationFolder); })
-			.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type) { DestinationFolder = Text.ToString(); })
+			.IsReadOnly_Lambda([]() { return ComfyPrivacy::Enabled(); })
+			.Text_Lambda([this]() { return ComfyPrivacy::Enabled() ? LOCTEXT("PrivateFolder", "Import folder hidden") : FText::FromString(DestinationFolder); })
+			.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type) { if (!ComfyPrivacy::Enabled()) DestinationFolder = Text.ToString(); })
 		]);
 }
 
@@ -1381,7 +1448,7 @@ TSharedRef<SWidget> SComfyRunView::BuildRunBar()
 		[
 			SNew(STextBlock)
 			.AutoWrapText(true)
-			.Text_Lambda([this]() { return Status; })
+			.Text_Lambda([this]() { return ComfyPrivacy::Status(Status, bStatusIsError); })
 			.ColorAndOpacity_Lambda([this]() { return FSlateColor(bStatusIsError ? FComfyEditorStyle::FPalette::Danger : FComfyEditorStyle::FPalette::TextMuted); })
 			.Visibility_Lambda([this]() { return Status.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
 		]
@@ -1410,7 +1477,10 @@ TSharedRef<SWidget> SComfyRunView::BuildRunBar()
 					.ButtonStyle(&Style(), "Comfy.Button.Primary")
 					.HAlign(HAlign_Center).VAlign(VAlign_Center)
 					.IsEnabled(this, &SComfyRunView::CanRun)
-					.ToolTipText_Lambda([this]() { return CanRun() ? FText::GetEmpty() : LOCTEXT("RunDisabled", "Connect a backend first. The status line at the top says what's wrong."); })
+					.ToolTipText_Lambda([this]() {
+						if (UsingRouter()) return LOCTEXT("RouterWorkflow", "Router runs Tatami in Texture Generator. Choose a workflow backend to run this graph.");
+						return CanRun() ? FText::GetEmpty() : LOCTEXT("RunDisabled", "Connect a backend first. The status line at the top says what's wrong.");
+					})
 					.OnClicked(this, &SComfyRunView::OnRun)
 					[
 						SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Title").Text(LOCTEXT("Run", "Run"))
@@ -1420,10 +1490,21 @@ TSharedRef<SWidget> SComfyRunView::BuildRunBar()
 		];
 }
 
+bool SComfyRunView::UsingRouter()
+{
+	FComfyBackendProfile Profile;
+	const auto* Comfy = UComfySubsystem::Get();
+	return Comfy && Comfy->GetBackendProfile(NAME_None, Profile) && Profile.Kind == EComfyBackendKind::Router;
+}
+
 bool SComfyRunView::CanRun() const
 {
 	// Not while the active backend is known to be unreachable: the run would only fail.
-	return SelectedWorkflow.IsValid() && (!ActiveStatus.IsSet() || ActiveStatus->bReachable);
+	const auto* Comfy = UComfySubsystem::Get();
+	FComfyBackendProfile Profile;
+	if (!SelectedWorkflow.IsValid() || !Comfy || !Comfy->GetBackendProfile(NAME_None, Profile)) return false;
+	if (Profile.Kind == EComfyBackendKind::Router && !IsTextureGenerator()) return false;
+	return !ActiveStatus.IsSet() || ActiveStatus->Backend != Profile.Name || ActiveStatus->bReachable;
 }
 
 FReply SComfyRunView::OnRun()
@@ -1457,9 +1538,12 @@ void SComfyRunView::SubmitWorkflow(UComfyWorkflow* Workflow, TMap<FString, FStri
 	for (const FComfyWorkflowInput& Input : Workflow->Inputs)
 	{
 		const FString* Value = Values.Find(Input.Name);
-		if (Input.Type != EComfyInputType::File || (Value && !Value->IsEmpty()))
+		if (Input.bLinked || Input.Type != EComfyInputType::File) continue;
+		if (Value && !Value->IsEmpty())
 		{
-			continue;
+			if (FPaths::FileExists(*Value)) continue;
+			SetStatus(LOCTEXT("SourceMissing", "The selected file is no longer available. Choose it again before running."), true);
+			return;
 		}
 		// An empty texture or mesh input takes the Content Browser selection, as its source says.
 		const bool bTextures = Input.Source.Equals(TEXT("SelectedTextures"), ESearchCase::IgnoreCase);
@@ -1487,35 +1571,70 @@ void SComfyRunView::SubmitWorkflow(UComfyWorkflow* Workflow, TMap<FString, FStri
 		}
 	}
 
+	// Report invalid values in the form before creating any jobs in a batch.
+	FString ValidationError;
+	if (!Workflow->BuildGraph(Values, {}, ValidationError))
+	{
+		SetStatus(FText::FromString(ValidationError), true);
+		return;
+	}
+	const FName Payer = Comfy->GetActiveBackend();
+	if (Comfy->SpendsCredits(Payer, Workflow))
+	{
+		const int32 Limit = FMath::Clamp(GetDefault<UComfySettings>()->PaidWorkflowBatchLimit, 1, 16);
+		if (Count > Limit)
+		{
+			SetStatus(FText::Format(LOCTEXT("BatchLimit","The paid workflow batch limit for this project is {0}."), FText::AsNumber(Limit)), true);
+			return;
+		}
+		if (!ComfyJobs::ConfirmSpend(Payer, FText::Format(LOCTEXT("PaidWorkflow","Submit {0} workflow run(s)"), FText::AsNumber(Count)),
+			TEXT("Workflow cost unknown · may use credits or free runs"))) return;
+	}
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
-		UComfyJob* Job = Comfy->RunWorkflow(Workflow, Values, NAME_None);
-		if (!Job)
-		{
-			continue;
-		}
-		if (bGenerator)
+		WatchJob(Comfy->RunWorkflow(Workflow, Values, Payer), bGenerator);
+	}
+}
+
+SComfyRunView::FImportPlan SComfyRunView::CaptureImportPlan() const
+{
+	FString Folder = DestinationFolder.TrimStartAndEnd();
+	if (Folder.IsEmpty()) Folder = GetDefault<UComfySettings>()->DefaultImportFolder;
+	return {MoveTemp(Folder), bAutoImport, bCreateMaterial, bMakeTileable};
+}
+
+void SComfyRunView::WatchJob(UComfyJob* Job, bool bGenerator)
+{
+	if (!Job) return;
+	// Edits to the next run's destination or material options must not redirect an in-flight job.
+	const FImportPlan Plan = CaptureImportPlan();
+	Job->StudioInputs.Add(TEXT("import_destination"), Plan.Folder);
+	if (bGenerator)
+	{
+		if (Generator->bText) Job->StudioInputs.Add(TEXT("seed_mode"), Generator->SeedMode);
+		// Router already recorded the exact inputs. Local model and map choices do not apply.
+		if (Job->BackendKind != EComfyBackendKind::Router)
 		{
 			Generator->Record(*Job);
-			if (Job->IsFinished()) Job->SaveRecord();
-			Generator->Pending = Job;
-			if (!Job->IsFinished() || Job->Succeeded()) Generator->AdvanceSeed();
-			SelectJob(Job);
 		}
-		if (Job->IsFinished())
-		{
-			HandleJobFinished(Job);
-			continue;
-		}
-		TWeakPtr<SComfyRunView> WeakThis = SharedThis(this);
-		Job->OnFinishedNative.AddLambda([WeakThis](UComfyJob* Finished)
-		{
-			if (const TSharedPtr<SComfyRunView> This = WeakThis.Pin())
-			{
-				This->HandleJobFinished(Finished);
-			}
-		});
+		Generator->Pending = Job;
+		if (!Job->IsFinished() || Job->Succeeded()) Generator->AdvanceSeed();
+		SelectJob(Job);
 	}
+	if (Job->IsFinished())
+	{
+		Job->SaveRecord();
+		HandleJobFinished(Job, Plan);
+		return;
+	}
+	TWeakPtr<SComfyRunView> WeakThis = SharedThis(this);
+	Job->OnFinishedNative.AddLambda([WeakThis, Plan](UComfyJob* Finished)
+	{
+		if (const TSharedPtr<SComfyRunView> This = WeakThis.Pin())
+		{
+			This->HandleJobFinished(Finished, Plan);
+		}
+	});
 }
 
 // Gallery ------------------------------------------------------------------------------------
@@ -1554,10 +1673,154 @@ TSharedRef<SWidget> SComfyRunView::BuildMapPicker()
 		[Tabs];
 }
 
+namespace ComfyRunViewPrivate
+{
+	static FText OutputLabel(const UComfyJob& Job, const FComfyOutputFile& File)
+	{
+		const FText Kind = File.Kind == EComfyOutputKind::Mesh ? LOCTEXT("MeshOutput", "Mesh") : LOCTEXT("AudioOutput", "Audio");
+		const FString Format = FPaths::GetExtension(File.FileName).ToUpper();
+		// Jobs may contain several assets in one format, including old .bin
+		// downloads. Number them without exposing user filenames on screen.
+		int32 Count = 0, Index = 1;
+		for (const auto& Other : Job.Outputs)
+		{
+			if (Other.Kind != File.Kind || !FPaths::GetExtension(Other.FileName).Equals(Format, ESearchCase::IgnoreCase)) continue;
+			++Count;
+			if (Other.FileName.Compare(File.FileName, ESearchCase::CaseSensitive) < 0) ++Index;
+		}
+		FText Ext = FText::FromString(Format);
+		if (Count > 1) Ext = FText::Format(LOCTEXT("NumberedOutput", "{0} #{1}"), Ext, FText::AsNumber(Index));
+		return FText::Format(ComfyOutputs::SupportsImport(File) ? LOCTEXT("Format", "{0} · {1}")
+			: LOCTEXT("FormatDownloadOnly", "{0} · {1} · Download only"), Kind, Ext);
+	}
+}
+
+bool SComfyRunView::CanImportPrimary() const
+{
+	const auto* Main = ComfyOutputs::Primary(SelectedJob.Get());
+	return Main && (!ComfyOutputs::IsDeliverable(*Main) || ComfyOutputs::SupportsImport(*Main));
+}
+
+TSharedRef<SWidget> SComfyRunView::BuildOutputPicker()
+{
+	// Keep the action outside the image overlay. Cover art must not hide Play or Open mesh.
+	return SNew(SBox).Padding(0, 0, 0, 8)
+		.Visibility_Lambda([this]()
+		{
+			const auto* Job = SelectedJob.Get();
+			const auto* Main = ComfyOutputs::Primary(Job);
+			return Main && Job->Succeeded() && ComfyOutputs::IsDeliverable(*Main) ? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		[SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(8, 6))
+			+ SWrapBox::Slot().VAlign(VAlign_Center)
+			[SNew(STextBlock).TextStyle(&Style(),"Comfy.Text.Label").Text(LOCTEXT("PrimaryOutput", "PRIMARY OUTPUT"))]
+			+ SWrapBox::Slot()
+			[SNew(SComboButton).ButtonStyle(&Style(), "Comfy.Button")
+				.OnGetMenuContent(this, &SComfyRunView::BuildOutputMenu)
+				.ButtonContent()[SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").Text_Lambda([this]()
+				{
+					const auto* Main = ComfyOutputs::Primary(SelectedJob.Get());
+					return Main ? OutputLabel(*SelectedJob.Get(), *Main) : FText::GetEmpty();
+				})]]
+			+ SWrapBox::Slot()
+			[SNew(SButton).ButtonStyle(&Style(), "Comfy.Button.Primary").OnClicked(this, &SComfyRunView::OnPreviewAction)
+				[SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").Text(this, &SComfyRunView::GetPreviewAction)]]
+			+ SWrapBox::Slot().VAlign(VAlign_Center)
+			[SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").Text_Lambda([this]()
+			{
+				if (!SelectedJob.IsValid()) return FText::GetEmpty();
+				const auto* Image = SelectedJob->Outputs.FindByPredicate([](const auto& File)
+				{
+					return File.Kind == EComfyOutputKind::Image && (File.Role.IsEmpty() || File.Role == TEXT("preview"));
+				});
+				return Image ? FText::Format(LOCTEXT("PreviewArt", "Preview · {0}"), FText::FromString(FPaths::GetExtension(Image->FileName).ToUpper())) : FText::GetEmpty();
+			})]]
+		+ SVerticalBox::Slot().AutoHeight()
+		[SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Error").AutoWrapText(true).Text_Lambda([this]()
+		{
+			if (!SelectedJob.IsValid() || SelectedJob->ErrorMessage.IsEmpty()) return FText::GetEmpty();
+			return ComfyPrivacy::Status(FText::FromString(SelectedJob->ErrorMessage), true);
+		})]];
+}
+
+TSharedRef<SWidget> SComfyRunView::BuildOutputMenu()
+{
+	auto List = SNew(SVerticalBox);
+	UComfyJob* Job = SelectedJob.Get();
+	if (!Job || !Job->Succeeded()) return List;
+	const auto* Main = ComfyOutputs::Primary(Job);
+	for (const auto& File : Job->Outputs)
+	{
+		if (!ComfyOutputs::IsDeliverable(File)) continue;
+		const bool bPresent = FPaths::FileExists(File.LocalPath);
+		const bool bSelected = &File == Main;
+		const bool bFetch = Job->BackendKind == EComfyBackendKind::Router && !Job->RemoteId.IsEmpty();
+		const FText Action = bPresent ? (bSelected ? LOCTEXT("CurrentOutput", "Selected") : LOCTEXT("UseOutput", "Select"))
+			: (bFetch ? LOCTEXT("FetchOutput", "Download and select") : LOCTEXT("UnavailableOutput", "Missing file"));
+		List->AddSlot().AutoHeight().Padding(2)
+			[SNew(SButton).ButtonStyle(&Style(), "Comfy.Button.Ghost").ContentPadding(FMargin(10, 7))
+			.IsEnabled(bPresent ? !bSelected : bFetch)
+			.OnClicked_Lambda([this, Weak = SelectedJob, FileName = File.FileName]()
+			{
+				return SelectedJob == Weak ? ChooseOutput(FileName) : FReply::Handled();
+			})
+			[SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().VAlign(VAlign_Center).Padding(0, 0, 18, 0)
+				[SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").Text(OutputLabel(*Job, File))]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Muted").Text(Action)]]];
+	}
+	return SNew(SBox).MinDesiredWidth(300).MaxDesiredHeight(360)[SNew(SScrollBox) + SScrollBox::Slot()[List]];
+}
+
+FReply SComfyRunView::ChooseOutput(const FString& FileName)
+{
+	auto* Job = SelectedJob.Get();
+	if (!Job || !Job->Succeeded()) return FReply::Handled();
+	const auto* Choice = Job->Outputs.FindByPredicate([&](const auto& File)
+	{
+		return ComfyOutputs::IsDeliverable(File) && File.FileName == FileName;
+	});
+	if (!Choice) return FReply::Handled();
+	if (PlayingJob == Job && GEditor)
+	{
+		if (auto* Player = GEditor->GetPreviewAudioComponent()) Player->Stop();
+		PlayingJob.Reset();
+	}
+	const FString Previous = ComfyOutputs::Primary(Job)->FileName;
+	Job->StudioInputs.Add(TEXT("primary_output"), Choice->FileName);
+	SetStatus(FText::GetEmpty(), false);
+	if (FPaths::FileExists(Choice->LocalPath))
+	{
+		ComfyOutputs::Prioritize(Job);
+		Job->ErrorMessage.Reset();
+		if (!Job->SaveRecord()) SetStatus(LOCTEXT("OutputSaveFailed", "Could not save the output selection."), true);
+	}
+	else
+	{
+		Job->StudioInputs.Add(TEXT("previous_primary"), Previous);
+		auto* Comfy = UComfySubsystem::Get();
+		FString Error;
+		if (!Comfy || !Comfy->ResumeJob(Job, Error, true))
+		{
+			Job->StudioInputs.Remove(TEXT("previous_primary"));
+			Job->StudioInputs.Add(TEXT("primary_output"), Previous);
+			SetStatus(Error.IsEmpty() ? LOCTEXT("FetchFailed", "Unable to retrieve this format.") : FText::FromString(Error), true);
+			FNotificationInfo Info(ComfyPrivacy::Status(Status, true));
+			FSlateNotificationManager::Get().AddNotification(Info);
+		}
+	}
+	FSlateApplication::Get().DismissAllMenus();
+	return FReply::Handled();
+}
+
 TSharedRef<SWidget> SComfyRunView::BuildGallery()
 {
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[BuildMapPicker()]
+		+ SVerticalBox::Slot().AutoHeight()[BuildOutputPicker()]
 		+ SVerticalBox::Slot().FillHeight(1.f)
 		[
 			SNew(SBorder)
@@ -1603,17 +1866,6 @@ TSharedRef<SWidget> SComfyRunView::BuildGallery()
 						.AutoWrapText(true)
 						.Text(this, &SComfyRunView::GetPreviewText)
 					]
-					// Sounds and meshes have no picture: play or open them instead.
-					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 12, 0, 0)
-					[
-						SNew(SButton)
-						.ButtonStyle(&Style(), "Comfy.Button.Primary")
-						.Visibility_Lambda([this]() { return GetPreviewAction().IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
-						.OnClicked(this, &SComfyRunView::OnPreviewAction)
-						[
-							SNew(STextBlock).TextStyle(&Style(), "Comfy.Text").Text_Lambda([this]() { return GetPreviewAction(); })
-						]
-					]
 				]
 			]
 		]
@@ -1621,8 +1873,10 @@ TSharedRef<SWidget> SComfyRunView::BuildGallery()
 		[
 			SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6, 6))
 			.IsEnabled_Lambda([this]() { return SelectedJob.IsValid() && SelectedJob->Succeeded(); })
-			+ SWrapBox::Slot()[Button(LOCTEXT("Import", "Import"), FOnClicked::CreateSP(this, &SComfyRunView::OnImport), "Comfy.Button.Primary")]
-			+ SWrapBox::Slot()[Button(LOCTEXT("Replace", "Replace on selection"), FOnClicked::CreateSP(this, &SComfyRunView::OnReplace))]
+			+ SWrapBox::Slot()[SNew(SBox).IsEnabled(this, &SComfyRunView::CanImportPrimary)
+				[Button(LOCTEXT("Import", "Import"), FOnClicked::CreateSP(this, &SComfyRunView::OnImport), "Comfy.Button.Primary")]]
+			+ SWrapBox::Slot()[SNew(SBox).IsEnabled(this, &SComfyRunView::CanImportPrimary)
+				[Button(LOCTEXT("Replace", "Replace on selection"), FOnClicked::CreateSP(this, &SComfyRunView::OnReplace))]]
 			+ SWrapBox::Slot()[Button(LOCTEXT("Revert", "Revert"), FOnClicked::CreateSP(this, &SComfyRunView::OnRevert))]
 			+ SWrapBox::Slot()[Button(LOCTEXT("ShowInBrowser", "Show in Content Browser"), FOnClicked::CreateSP(this, &SComfyRunView::OnShowInContentBrowser))]
 			+ SWrapBox::Slot()[Button(LOCTEXT("OpenInGraph", "Open in Graph"), FOnClicked::CreateSP(this, &SComfyRunView::OnOpenInGraphClicked), "Comfy.Button.Ghost")]
@@ -1662,7 +1916,8 @@ TSharedRef<SWidget> SComfyRunView::MakeJobTile(UComfyJob* Job)
 	return SNew(SButton)
 		.ButtonStyle(&Style(), "Comfy.Button.Ghost")
 		.ContentPadding(0)
-		.ToolTipText_Lambda([WeakJob]() { return WeakJob.IsValid() ? FText::FromString(FString::Printf(TEXT("%s\n%s"), *WeakJob->Title, *WeakJob->GetStateText())) : FText::GetEmpty(); })
+		.ToolTipText_Lambda([WeakJob]() { return !WeakJob.IsValid() ? FText::GetEmpty() : ComfyPrivacy::Enabled()
+			? FText::FromString(WeakJob->GetStateText()) : FText::FromString(WeakJob->Title + TEXT("\n") + WeakJob->GetStateText()); })
 		.OnClicked_Lambda([this, WeakJob]() { SelectJob(WeakJob.Get()); return FReply::Handled(); })
 		[
 			SNew(SBorder)
@@ -1692,8 +1947,8 @@ TSharedRef<SWidget> SComfyRunView::MakeJobTile(UComfyJob* Job)
 							}
 							if (WeakJob->Succeeded())
 							{
-								const TArray<FComfyOutputFile>& Outputs = WeakJob->Outputs;
-								return Outputs.Num() > 0 ? FText::FromString(StaticEnum<EComfyOutputKind>()->GetNameStringByValue(int64(Outputs[0].Kind))) : LOCTEXT("Done", "Done");
+								const auto* Main = ComfyOutputs::Primary(WeakJob.Get());
+								return Main ? FText::FromString(StaticEnum<EComfyOutputKind>()->GetNameStringByValue(int64(Main->Kind))) : LOCTEXT("Done", "Done");
 							}
 							return FText::FromString(WeakJob->GetStateText());
 						})
@@ -1732,6 +1987,12 @@ const FSlateBrush* SComfyRunView::GetJobBrush(const UComfyJob* Job, const FStrin
 	}
 	const FComfyOutputFile* Map = MapName.IsEmpty() ? nullptr :
 		Images.FindByPredicate([&MapName](const FComfyOutputFile& File) { return File.Name == MapName; });
+	if (!Map) Map = Images.FindByPredicate([](const auto& File){ return File.Role == TEXT("preview"); });
+	if (!Map && ComfyOutputs::IsMixed(Job))
+	{
+		Map = Images.FindByPredicate([](const auto& File){ return File.Role.IsEmpty(); });
+		if (!Map) return nullptr;
+	}
 	const FString& Path = Map ? Map->LocalPath : Images[0].LocalPath;
 	const FString CacheKey = bThumbnail ? TEXT("thumb:") + Path : Path;
 	if (const FPreview* Found = Previews.Find(CacheKey))
@@ -1758,6 +2019,7 @@ FText SComfyRunView::GetPreviewText() const
 	{
 		return LOCTEXT("NoResult", "Results appear here.\nPress Run.");
 	}
+	if (ComfyPrivacy::Enabled()) return FText::FromString(Job->GetStateText());
 	if (!Job->ErrorMessage.IsEmpty())
 	{
 		return FText::FromString(Job->ErrorMessage);
@@ -1769,16 +2031,16 @@ FText SComfyRunView::GetPreviewText() const
 			? FText::Format(LOCTEXT("Progress", "{0}\n{1}"), FText::AsPercent(Job->Progress.Fraction), FText::FromString(Detail))
 			: FText::FromString(Detail);
 	}
-	if (Job->Outputs.Num() > 0)
+	if (const auto* Main = ComfyOutputs::Primary(Job))
 	{
-		return FText::Format(LOCTEXT("NonImage", "{0}\n{1}"), FText::FromString(StaticEnum<EComfyOutputKind>()->GetNameStringByValue(int64(Job->Outputs[0].Kind))), FText::FromString(Job->Outputs[0].FileName));
+		return FText::Format(LOCTEXT("NonImage", "{0}\n{1}"), FText::FromString(StaticEnum<EComfyOutputKind>()->GetNameStringByValue(int64(Main->Kind))), FText::FromString(Main->FileName));
 	}
 	return FText::FromString(Job->GetStateText());
 }
 
 UObject* SComfyRunView::FindImported(const UComfyJob* Job, const UClass* Class) const
 {
-	const TArray<TWeakObjectPtr<UObject>>* Assets = Job ? ImportedAssets.Find(Job->JobId) : nullptr;
+	const TArray<TWeakObjectPtr<UObject>>* Assets = Job ? ImportedAssets.Find(ComfyImportHistory::CacheKey(Job)) : nullptr;
 	if (Assets)
 	{
 		for (const TWeakObjectPtr<UObject>& Asset : *Assets)
@@ -1788,6 +2050,10 @@ UObject* SComfyRunView::FindImported(const UComfyJob* Job, const UClass* Class) 
 				return Asset.Get();
 			}
 		}
+	}
+	for (UObject* Asset : ComfyImportHistory::Load(Job))
+	{
+		if (Asset->IsA(Class)) return Asset;
 	}
 	return nullptr;
 }
@@ -1799,7 +2065,9 @@ FText SComfyRunView::GetPreviewAction() const
 	{
 		return FText::GetEmpty();
 	}
-	switch (Job->Outputs[0].Kind)
+	const auto* Main = ComfyOutputs::Primary(Job);
+	if (!ComfyOutputs::SupportsImport(*Main)) return LOCTEXT("RevealOutput", "Show file");
+	switch (Main->Kind)
 	{
 	case EComfyOutputKind::Audio:
 	{
@@ -1820,7 +2088,13 @@ FReply SComfyRunView::OnPreviewAction()
 	{
 		return FReply::Handled();
 	}
-	const FComfyOutputFile& Output = Job->Outputs[0];
+	const FComfyOutputFile& Output = *ComfyOutputs::Primary(Job);
+	if (!ComfyOutputs::SupportsImport(Output))
+	{
+		if (FPaths::FileExists(Output.LocalPath)) FPlatformProcess::ExploreFolder(*Output.LocalPath);
+		else SetStatus(LOCTEXT("MissingOutput", "Choose the missing format in the output menu to download it again."), true);
+		return FReply::Handled();
+	}
 	if (Output.Kind == EComfyOutputKind::Audio)
 	{
 		UAudioComponent* Preview = GEditor->GetPreviewAudioComponent();
@@ -1859,7 +2133,7 @@ FReply SComfyRunView::OnPreviewAction()
 
 // Result actions -----------------------------------------------------------------------------
 
-void SComfyRunView::HandleJobFinished(UComfyJob* Job)
+void SComfyRunView::HandleJobFinished(UComfyJob* Job, const FImportPlan& Plan)
 {
 	if (!Job)
 	{
@@ -1868,6 +2142,16 @@ void SComfyRunView::HandleJobFinished(UComfyJob* Job)
 	if (!Job->Succeeded())
 	{
 		if (IsTextureGenerator() && SelectedJob == Job) RefreshTextureResult();
+		if (Job->CanResume())
+		{
+			SetStatus(LOCTEXT("JobRecoverable", "Use Jobs > Resume to check this request and recover missing downloads."), false);
+			return;
+		}
+		if (Job->State == EComfyJobState::Canceled)
+		{
+			SetStatus(LOCTEXT("JobCanceled", "Stopped locally. The service may still process a request already submitted."), false);
+			return;
+		}
 		SetStatus(FText::Format(LOCTEXT("JobFailed", "{0} failed: {1}"), FText::FromString(Job->Title), FText::FromString(Job->ErrorMessage)), true);
 		return;
 	}
@@ -1875,22 +2159,23 @@ void SComfyRunView::HandleJobFinished(UComfyJob* Job)
 	{
 		SelectJob(Job);
 	}
-	if (bAutoImport)
+	if (Plan.bAutomatic)
 	{
-		const TArray<UObject*> Assets = ImportJob(Job);
+		const TArray<UObject*> Assets = ImportJob(Job, Plan);
 		if (Assets.IsEmpty()) return;
-		SetStatus(FText::Format(LOCTEXT("Imported", "{0}: {1} asset(s) in {2}"), FText::FromString(Job->Title), FText::AsNumber(Assets.Num()), FText::FromString(DestinationFolder)), false);
+		SetStatus(FText::Format(LOCTEXT("Imported", "{0} asset(s) available in the Content Browser."), FText::AsNumber(Assets.Num())), false);
 	}
 }
 
-TArray<UObject*> SComfyRunView::ImportJob(UComfyJob* Job)
+TArray<UObject*> SComfyRunView::ImportJob(UComfyJob* Job, const FImportPlan& Plan)
 {
 	TArray<UObject*> Assets;
 	if (!Job || !Job->Succeeded())
 	{
 		return Assets;
 	}
-	if (TArray<TWeakObjectPtr<UObject>>* Existing = ImportedAssets.Find(Job->JobId))
+	const FString Key = ComfyImportHistory::CacheKey(Job);
+	if (const auto* Existing = ImportedAssets.Find(Key))
 	{
 		for (const TWeakObjectPtr<UObject>& Asset : *Existing)
 		{
@@ -1899,14 +2184,21 @@ TArray<UObject*> SComfyRunView::ImportJob(UComfyJob* Job)
 				Assets.Add(Asset.Get());
 			}
 		}
-		if (Assets.Num() > 0)
-		{
-			if (!bCreateMaterial || !UComfyEditorLibrary::IsTatamiJob(Job) || FindImported(Job, UMaterialInstanceConstant::StaticClass())) return Assets;
-			// A maps-only import can be followed by an explicit request for a material.
-			Assets.Reset();
-		}
 	}
-	if ((bCreateMaterial || Job->StudioInputs.Contains(TEXT("generator"))) && UComfyEditorLibrary::IsTatamiJob(Job))
+	if (Assets.IsEmpty()) Assets = ComfyImportHistory::Load(Job);
+	if (!Assets.IsEmpty())
+	{
+		if (!Plan.bMaterial || !UComfyEditorLibrary::IsTatamiJob(Job)
+			|| Assets.ContainsByPredicate([](const UObject* Asset) { return Asset->IsA<UMaterialInstanceConstant>(); })) return Assets;
+		// A maps-only import can be followed by an explicit request for a material.
+		Assets.Reset();
+	}
+	if (Plan.Folder.IsEmpty())
+	{
+		SetStatus(LOCTEXT("NoImportFolder", "Choose an import folder first."), true);
+		return {};
+	}
+	if ((Plan.bMaterial || Job->StudioInputs.Contains(TEXT("generator"))) && UComfyEditorLibrary::IsTatamiJob(Job))
 	{
 		FComfyMaterialOptions Options;
 		Options.bMakeTileable = false;
@@ -1927,12 +2219,12 @@ TArray<UObject*> SComfyRunView::ImportJob(UComfyJob* Job)
 				Requested.Append(Names);
 				if (Job->StudioInputs.Contains(TEXT("model"))) Requested.Add(TEXT("texture"));
 			}
-			const bool bMaterial = bCreateMaterial && !(Requested.Num() == 1 && Requested.Contains(TEXT("height")));
-			Assets = UComfyEditorLibrary::ImportTatamiSelection(Job, DestinationFolder, FString(), Requested, bMaterial ? &Options : nullptr, Error);
+			const bool bMaterial = Plan.bMaterial && !(Requested.Num() == 1 && Requested.Contains(TEXT("height")));
+			Assets = UComfyEditorLibrary::ImportTatamiSelection(Job, Plan.Folder, FString(), Requested, bMaterial ? &Options : nullptr, Error);
 		}
 		else
 		{
-			Assets = UComfyEditorLibrary::ImportTatamiMaterial(Job, DestinationFolder, FString(), Options, Error);
+			Assets = UComfyEditorLibrary::ImportTatamiMaterial(Job, Plan.Folder, FString(), Options, Error);
 		}
 		if (!Error.IsEmpty())
 		{
@@ -1941,21 +2233,21 @@ TArray<UObject*> SComfyRunView::ImportJob(UComfyJob* Job)
 		}
 		if (Assets.IsEmpty()) return Assets;
 	}
-	else if (bCreateMaterial && ComfyRunViewPrivate::IsImageJob(Job))
+	else if (Plan.bMaterial && !ComfyOutputs::IsMixed(Job) && ComfyRunViewPrivate::IsImageJob(Job))
 	{
 		FComfyMaterialOptions Options;
-		Options.bMakeTileable = bMakeTileable;
-		Options.bDeriveNormalMap = bMakeTileable;
-		if (UMaterialInstanceConstant* Material = UComfyEditorLibrary::CreateMaterialFromJob(Job, DestinationFolder, FString(), Options))
+		Options.bMakeTileable = Plan.bTileable;
+		Options.bDeriveNormalMap = Plan.bTileable;
+		if (UMaterialInstanceConstant* Material = UComfyEditorLibrary::CreateMaterialFromJob(Job, Plan.Folder, FString(), Options))
 		{
 			Assets.Add(Material);
 		}
 	}
 	if (Assets.Num() == 0)
 	{
-		Assets = UComfyEditorLibrary::ImportJobOutputs(Job, DestinationFolder, true);
+		Assets = UComfyEditorLibrary::ImportJobOutputs(Job, Plan.Folder, true);
 	}
-	TArray<TWeakObjectPtr<UObject>>& Stored = ImportedAssets.FindOrAdd(Job->JobId);
+	TArray<TWeakObjectPtr<UObject>>& Stored = ImportedAssets.FindOrAdd(Key);
 	Stored.Reset();
 	for (UObject* Asset : Assets)
 	{
@@ -1970,7 +2262,10 @@ FReply SComfyRunView::OnImport()
 	{
 		const TArray<UObject*> Assets = ImportJob(Job);
 		if (Assets.IsEmpty() && bCreateMaterial && UComfyEditorLibrary::IsTatamiJob(Job)) return FReply::Handled();
-		SetStatus(FText::Format(LOCTEXT("ImportedCount", "Imported {0} asset(s) to {1}"), FText::AsNumber(Assets.Num()), FText::FromString(DestinationFolder)), Assets.Num() == 0);
+		if (!Assets.IsEmpty())
+			SetStatus(FText::Format(LOCTEXT("Imported", "{0} asset(s) available in the Content Browser."), FText::AsNumber(Assets.Num())), false);
+		else if (!DestinationFolder.IsEmpty())
+			SetStatus(LOCTEXT("NoImports", "No assets imported. Check that the selected output is supported and downloaded."), true);
 	}
 	return FReply::Handled();
 }
@@ -1982,6 +2277,13 @@ FReply SComfyRunView::OnReplace()
 	{
 		return FReply::Handled();
 	}
+	const FComfyReplacement Targets = FComfyReplacement::Capture();
+	if (Targets.IsEmpty())
+	{
+		SetStatus(LOCTEXT("SelectActors", "Select an editable mesh component or actor in the level first."), true);
+		return FReply::Handled();
+	}
+	const FString ReceiptKey = ComfyImportHistory::CacheKey(Job);
 	const TArray<UObject*> Assets = ImportJob(Job);
 	if (Assets.IsEmpty() && bCreateMaterial && UComfyEditorLibrary::IsTatamiJob(Job)) return FReply::Handled();
 	UMaterialInterface* Material = nullptr;
@@ -1997,86 +2299,49 @@ FReply SComfyRunView::OnReplace()
 		return FReply::Handled();
 	}
 
-	const FScopedTransaction Transaction(LOCTEXT("ReplaceTransaction", "Replace with Comfy result"));
-	FReplacement& Record = Replacements.FindOrAdd(Job->JobId);
-	int32 Changed = 0;
-	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
-	{
-		AActor* Actor = Cast<AActor>(*It);
-		if (!Actor)
-		{
-			continue;
-		}
-		TInlineComponentArray<UMeshComponent*> Components(Actor);
-		for (UMeshComponent* Component : Components)
-		{
-			UStaticMeshComponent* StaticMeshComponent = Cast<UStaticMeshComponent>(Component);
-			Component->Modify();
-			if (Mesh && StaticMeshComponent)
-			{
-				Record.Meshes.Add({ StaticMeshComponent, StaticMeshComponent->GetStaticMesh() });
-				StaticMeshComponent->SetStaticMesh(Mesh);
-				++Changed;
-			}
-			else if (Material)
-			{
-				for (int32 Slot = 0; Slot < FMath::Max(1, Component->GetNumMaterials()); ++Slot)
-				{
-					Record.Materials.Add({ Component, Slot, Component->GetMaterial(Slot) });
-					Component->SetMaterial(Slot, Material);
-				}
-				++Changed;
-			}
-		}
-	}
-	SetStatus(Changed > 0 ? FText::Format(LOCTEXT("Replaced", "Replaced on {0} component(s). Revert or Ctrl+Z undoes it."), FText::AsNumber(Changed))
-		: LOCTEXT("SelectActors", "Select actors in the level first."), Changed == 0);
+	FComfyReplacement& Record = Replacements.FindOrAdd(ReceiptKey);
+	const auto Result = Targets.Apply(Material, Mesh, &Record);
+	if (Record.IsEmpty()) Replacements.Remove(ReceiptKey);
+	SetStatus(Result.Message, Result.Components == 0 || Result.Skipped > 0);
 	return FReply::Handled();
 }
 
 FReply SComfyRunView::OnRevert()
 {
 	const UComfyJob* Job = SelectedJob.Get();
-	FReplacement* Record = Job ? Replacements.Find(Job->JobId) : nullptr;
+	const FString ReceiptKey = ComfyImportHistory::CacheKey(Job);
+	FComfyReplacement* Record = Job ? Replacements.Find(ReceiptKey) : nullptr;
 	if (!Record)
 	{
 		SetStatus(LOCTEXT("NothingToRevert", "Nothing to revert for this result."), true);
 		return FReply::Handled();
 	}
-	const FScopedTransaction Transaction(LOCTEXT("RevertTransaction", "Revert Comfy result"));
-	// Restore in reverse so a component replaced twice ends on its original.
-	for (int32 Index = Record->Materials.Num() - 1; Index >= 0; --Index)
-	{
-		const FPreviousMaterial& Previous = Record->Materials[Index];
-		if (UMeshComponent* Component = Previous.Component.Get())
-		{
-			Component->Modify();
-			Component->SetMaterial(Previous.Slot, Previous.Material.Get());
-		}
-	}
-	for (int32 Index = Record->Meshes.Num() - 1; Index >= 0; --Index)
-	{
-		const FPreviousMesh& Previous = Record->Meshes[Index];
-		if (UStaticMeshComponent* Component = Previous.Component.Get())
-		{
-			Component->Modify();
-			Component->SetStaticMesh(Previous.Mesh.Get());
-		}
-	}
-	Replacements.Remove(Job->JobId);
-	SetStatus(LOCTEXT("Reverted", "Reverted. The imported assets are kept."), false);
+	const auto Result = Record->Revert();
+	Replacements.Remove(ReceiptKey);
+	SetStatus(Result.Message, Result.Skipped > 0);
 	return FReply::Handled();
 }
 
 FReply SComfyRunView::OnShowInContentBrowser()
 {
-	UComfyJob* Job = SelectedJob.Get();
+	const UComfyJob* Job = SelectedJob.Get();
 	if (Job && GEditor)
 	{
-		TArray<UObject*> Assets = ImportJob(Job);
-		if (Assets.Num() > 0)
+		TArray<FAssetData> Assets = ComfyImportHistory::Resolve(Job);
+		if (const auto* Cached = ImportedAssets.Find(ComfyImportHistory::CacheKey(Job)))
+		{
+			for (const auto& Asset : *Cached)
+			{
+				if (Asset.IsValid() && Asset->IsAsset()) Assets.AddUnique(FAssetData(Asset.Get()));
+			}
+		}
+		if (!Assets.IsEmpty())
 		{
 			GEditor->SyncBrowserToObjects(Assets);
+		}
+		else
+		{
+			SetStatus(LOCTEXT("NothingImported", "No imported assets found for this result. Choose Import to create new assets."), true);
 		}
 	}
 	return FReply::Handled();

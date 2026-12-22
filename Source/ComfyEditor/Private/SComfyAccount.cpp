@@ -2,6 +2,7 @@
 
 #include "SComfyRunView.h"
 #include "ComfyEditorStyle.h"
+#include "ComfyPrivacy.h"
 #include "ComfyStudioAccount.h"
 #include "ComfySubsystem.h"
 #include "Framework/Application/SlateApplication.h"
@@ -34,6 +35,7 @@ namespace ComfySidebar
 
 	static FText Workspace()
 	{
+		if (ComfyPrivacy::Enabled()) return LOCTEXT("PrivateAccount", "Cloud account");
 		const FString Name = Cloud().Workspace;
 		return Name.IsEmpty() ? LOCTEXT("Cloud", "Comfy Cloud") : FText::FromString(Name);
 	}
@@ -75,7 +77,7 @@ TSharedRef<SWidget> SComfyRunView::BuildBackendSelector()
 	const auto Label = []()
 	{
 		const UComfySubsystem* Comfy = UComfySubsystem::Get();
-		return Comfy && !Comfy->GetActiveBackend().IsNone() ? FText::FromName(Comfy->GetActiveBackend()) : LOCTEXT("Pick", "Choose backend");
+		return Comfy && !Comfy->GetActiveBackend().IsNone() ? ComfyPrivacy::Backend(Comfy->GetActiveBackend()) : LOCTEXT("Pick", "Choose backend");
 	};
 	return SNew(SComboButton).ButtonStyle(&SidebarStyle(), "Comfy.Home.Nav")
 		.HasDownArrow(false).ContentPadding(FMargin(10,8)).MenuPlacement(MenuPlacement_AboveAnchor)
@@ -101,7 +103,7 @@ TSharedRef<SWidget> SComfyRunView::BuildBackendMenu()
 	{
 		for (const FName Name : Comfy->GetBackendNames())
 		{
-			List->AddSlot()[MenuRow(BackendIcon(Name), FText::FromName(Name), [Name]()
+			List->AddSlot()[MenuRow(BackendIcon(Name), ComfyPrivacy::Backend(Name), [Name]()
 			{
 				if (UComfySubsystem* Current = UComfySubsystem::Get(); Current && Current->GetActiveBackend() != Name)
 				{
@@ -128,6 +130,7 @@ TSharedRef<SWidget> SComfyRunView::BuildAccountFooter()
 	const auto Expanded = [this]() { return bNarrow || bSidebarCollapsed ? EVisibility::Collapsed : EVisibility::Visible; };
 	const auto Credits = [State = Account]()
 	{
+		if (ComfyPrivacy::Enabled()) return LOCTEXT("PrivateCredits", "Hidden");
 		const FComfyCloudAccount User = Cloud();
 		return State->bHasCredits || User.Credits >= 0 ? FText::AsNumber(User.Credits) : LOCTEXT("UnknownCredits", "—");
 	};
@@ -224,15 +227,17 @@ TSharedRef<SWidget> SComfyRunView::BuildAccountMenu()
 	[
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
-		[SNew(STextBlock).TextStyle(&SidebarStyle(),"Comfy.Text.Title").Text(FText::FromString(User.DisplayName.IsEmpty() ? User.Email : User.DisplayName)).OverflowPolicy(ETextOverflowPolicy::Ellipsis)]
+		[SNew(STextBlock).TextStyle(&SidebarStyle(),"Comfy.Text.Title")
+			.Text(ComfyPrivacy::Mask(FText::FromString(User.DisplayName.IsEmpty() ? User.Email : User.DisplayName), LOCTEXT("SignedIn", "Signed in to Comfy Cloud")))
+			.OverflowPolicy(ETextOverflowPolicy::Ellipsis)]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			SNew(STextBlock).TextStyle(&SidebarStyle(),"Comfy.Text.Muted").Text(FText::FromString(User.Email))
-			.Visibility(User.DisplayName.IsEmpty() || User.Email.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible)
+			SNew(STextBlock).TextStyle(&SidebarStyle(),"Comfy.Text.Muted").Text(ComfyPrivacy::Mask(FText::FromString(User.Email), LOCTEXT("PrivateWorkspace", "Workspaces hidden in Streamer Mode")))
+			.Visibility(!ComfyPrivacy::Enabled() && (User.DisplayName.IsEmpty() || User.Email.IsEmpty()) ? EVisibility::Collapsed : EVisibility::Visible)
 			.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 		]
 	];
-	if (!Account->Workspaces.IsEmpty())
+	if (!ComfyPrivacy::Enabled() && !Account->Workspaces.IsEmpty())
 	{
 		Menu->AddSlot().AutoHeight().Padding(9,8,9,4)
 		[SNew(STextBlock).TextStyle(&SidebarStyle(),"Comfy.Home.Label").Text(LOCTEXT("Workspace","WORKSPACE"))];

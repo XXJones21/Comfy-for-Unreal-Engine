@@ -4,6 +4,8 @@
 
 Open **Text to Material** in Graph and you can trace the wires from MiniMax H3 to five material maps. Pick the same workflow in a Blueprint and you get a **Surface** input and a **Seed**. Both views come from the same ComfyUI template. This guide follows the conversion and shows how to check it when a template changes.
 
+Desktop, Comfy Cloud and deployments run the converted graphs. If you selected **Comfy Router** in Texture Generator, skip to [the two hosted models](#tatami-on-comfy-router). They use the same Unreal material importer and take different inputs.
+
 ![The texture generation group of the bundled Text to Material template, with MiniMax H3 conditioning, seamless tiling and sampling nodes in the embedded ComfyUI editor](screenshots/tatami-graph.png)
 
 ## Start with the two source files
@@ -43,7 +45,7 @@ The interface binds each input by node ID and widget. The numbers in the table d
 | Surface | `prompt` · Text | `115.prompt` with the `Prompt` hint |
 | Seed | `seed` · Seed | `117.seed` |
 
-Image mode takes one file plus 12 model inputs. Select a texture or choose a file. The template's `stratified_sandstone.png` is a sample reference. After upload, the backend's returned filename goes into node 99. The plugin keeps the local path out of the submitted graph.
+Image mode takes one file plus 12 model inputs. Select a texture or choose a file. The template's `stratified_sandstone.png` is a sample reference. After upload, node 99 receives a server filename on native ComfyUI or a typed `core/ASSET` reference on API v2. The plugin keeps the local path out of the submitted graph.
 
 Text mode takes the prompt and seed plus 15 model inputs. The shared 12 cover Qwen Image Edit 2509, five map-specific LoRAs and three conditioning/VAE pairs. Text mode adds the MiniMax model, text encoder and VAE at 113, 114 and 118. The converter's `MODELS` table names each loader by purpose so two nodes of the same class can expose different files.
 
@@ -70,10 +72,28 @@ If a fabric looks glossy, open the [imported material instance](user/get-started
 | --- | --- |
 | Home → **Open in Graph** or Texture Generator → **Original template** | The [template bridge](../Resources/Bridge/comfy_unreal_template.js) opens the original editor JSON in a fresh ComfyUI tab. Opening it queues no job. |
 | Blueprint → **Run Comfy Workflow** | [`BuildGraph`](../Source/ComfyCore/Private/ComfyWorkflow.cpp) binds the supplied values and uploaded file references to the asset's API graph. |
-| Home → **Open in Run** | [Texture Generator](../Source/ComfyEditor/Private/SComfyTextureGenerator.cpp) builds a temporary workflow from the selected model, resolution, seamless setting and maps. |
-| Completed result → **Open in ComfyUI** | The editor binds the selected job's saved inputs and opens that API graph. ComfyUI lays out its nodes. If the backend or workspace changed, you may need to select the source image again. |
+| Home → **Open in Run** with Desktop, Cloud or a deployment | [Texture Generator](../Source/ComfyEditor/Private/SComfyTextureGenerator.cpp) builds a temporary workflow from the selected model, resolution, seamless setting and maps. |
+| Home → **Open in Run** with Comfy Router | Texture Generator calls one hosted model. There is no submitted graph to reopen. |
+| Completed workflow → **Open in ComfyUI** | The editor binds the selected job's saved inputs and opens that API graph. ComfyUI lays out its nodes. If the backend or workspace changed, you may need to select the source image again. |
 
 The [recipe builder](../Source/ComfyEditor/Private/ComfyTextureRecipe.cpp) replaces the text branch starting at ID 113 with a [model recipe](../Resources/TextureGenerator/README.md) and preserves the connection through 121. It walks backward from the selected saves, prunes unused branches and bypasses tiling nodes when requested or unsupported. Text can save just the source. Image needs at least one map. This is why a single-map run can have fewer nodes than the base bundle.
+
+## Tatami on Comfy Router
+
+In 0.3, open either Tatami card in **Run** and choose **Comfy Router**. You need a [Comfy API key](INTEGRATIONS.md#accounts-and-workspaces) and permission to spend credits. Router chooses the underlying model and resolution, enables tiling on both axes and generates all five maps. To change the recipe, resolution, tiling or which maps get generated, choose a workflow backend.
+
+| Mode | Router model ID | Request fields |
+| --- | --- | --- |
+| Text to Material | `comfy-cloud/comfy-tatami-text-to-material` | `prompt` must contain a non-space character and fit within 4,096 Unicode code points. Use an integer `seed` from 0 through 9007199254740991 for exact queue round trips. |
+| Image to Material | `comfy-cloud/comfy-tatami-image-to-material` | `image_url` must be a Comfy-signed download link. Use PNG, JPEG or WebP up to 25 MiB, with 64–8192 pixels per side and at most 32,000,000 pixels in total. |
+
+From Blueprint or C++, call [`RunTatamiRouter`](../Source/ComfyCore/Public/ComfySubsystem.h). Set `bText` to true for `Prompt` and `Seed`, or false for an absolute local `ImageFile` path. Supply the Router profile name and set `bAllowCreditSpend` only for an approved run.
+
+1. **Image upload.** For the official `https://api.comfy.org` profile, the [uploader](../Source/ComfyCore/Private/Backends/ComfyTatamiUpload.cpp) validates the bytes and uploads the input under a generated filename to `POST https://cloud.comfy.org/api/v2/assets`. It reads the signed `url` from `GET /api/v2/assets/{id}` and sends that as `image_url`. Text mode skips this step.
+2. **Queue.** The subsystem submits the model's JSON to `POST /v2/models/{provider}/{model}/requests`, polls the [Router queue](https://docs.comfy.org/development/comfy-router/queue) and fetches the result. To inspect today's request and response schemas without generating anything, pass the model ID to `GetRouterModelSchema`.
+3. **Download and import.** The [result parser](../Source/ComfyCore/Private/ComfyTatamiRouter.cpp) requires a completed task with named PNG links under `output_urls`. It matches `basecolor`, `normal`, `roughness`, `ao` and `height` to the [same roles as the workflow outputs](#give-inputs-and-outputs-stable-names). Text mode also returns `texture`. Unreal downloads the maps immediately because the links expire. Use the job's `Outputs` for local files. The plugin skips saving the raw Tatami response containing those signed links.
+
+The [loopback checks](INTEGRATIONS.md#reproduce-the-checks) cover both request shapes and map downloads without spending credits. Live Router generation with these models still needs verification.
 
 ## Reproduce the conversion
 

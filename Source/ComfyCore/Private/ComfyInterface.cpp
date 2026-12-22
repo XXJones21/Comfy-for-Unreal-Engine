@@ -44,8 +44,14 @@ namespace ComfyInterface
 		{
 			if (Raw->Type != EJson::Number || !FMath::IsFinite(Raw->AsNumber())) return Reject(TEXT("needs a finite number"));
 			const double Number = Raw->AsNumber();
-			if (Input.bHasMin && Number < Input.Min) return Reject(TEXT("is below the minimum"));
-			if (Input.bHasMax && Number > Input.Max) return Reject(TEXT("is above the maximum"));
+			if ((Input.bHasMin && Number < Input.Min) || (Input.bHasMax && Number > Input.Max))
+			{
+				const FString Range = Input.bHasMin && Input.bHasMax
+					? FString::Printf(TEXT("must be between %g and %g"), Input.Min, Input.Max)
+					: Input.bHasMin ? FString::Printf(TEXT("must be at least %g"), Input.Min)
+						: FString::Printf(TEXT("must be at most %g"), Input.Max);
+				return Reject(*Range);
+			}
 			if (Input.Type == EComfyInputType::Float) return MakeShared<FJsonValueNumberString>(ComfyJson::FloatString(Number));
 			if (Number != FMath::TruncToDouble(Number)) return Reject(TEXT("needs a whole number"));
 			const FString Token = Raw->AsString();

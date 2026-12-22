@@ -5,6 +5,8 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "ComfyEditorLibrary.h"
+#include "ComfySubsystem.h"
+#include "Misc/ScopeExit.h"
 #include "ComfyWorkflow.h"
 #include "Misc/AutomationTest.h"
 #include "Widgets/Input/SButton.h"
@@ -14,8 +16,9 @@
 namespace ComfyHomeTest
 {
 	// Use only the active switcher slot, just as a user sees it.
-	static TSharedPtr<SWidget> Find(const TSharedRef<SWidget>& Widget, FName Kind, const FText& Label = FText::GetEmpty())
+	static TSharedPtr<SWidget> Find(const TSharedRef<SWidget>& Widget, FName Kind, const FText& Label = FText::GetEmpty(), bool bVisibleOnly = false)
 	{
+		if (bVisibleOnly && !Widget->GetVisibility().IsVisible()) return {};
 		if (Widget->GetType() == Kind)
 		{
 			if (Label.IsEmpty()) return Widget;
@@ -23,15 +26,61 @@ namespace ComfyHomeTest
 			{
 				if (StaticCastSharedRef<STextBlock>(Widget)->GetText().EqualTo(Label)) return Widget;
 			}
-			else if (Find(Widget, TEXT("STextBlock"), Label)) return Widget;
+			else if (Find(Widget, TEXT("STextBlock"), Label, bVisibleOnly)) return Widget;
 		}
 		FChildren* Children = Widget->GetChildren();
 		for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
 		{
-			if (TSharedPtr<SWidget> Result = Find(Children->GetChildAt(Index), Kind, Label)) return Result;
+			if (TSharedPtr<SWidget> Result = Find(Children->GetChildAt(Index), Kind, Label, bVisibleOnly)) return Result;
 		}
 		return {};
 	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FComfyStudioRouterTatamiTest, "Comfy.Editor.Home.RouterTatami",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FComfyStudioRouterTatamiTest::RunTest(const FString& Parameters)
+{
+	using namespace ComfyHomeTest;
+	auto* Comfy = UComfySubsystem::Get();
+	if (!Comfy) return false;
+	const FName Original = Comfy->GetActiveBackend();
+	ON_SCOPE_EXIT { Comfy->SetActiveBackend(Original, false); };
+	FName Router, Desktop;
+	for (const FName Backend : Comfy->GetBackendNames())
+	{
+		FComfyBackendProfile Profile;
+		if (!Comfy->GetBackendProfile(Backend, Profile)) continue;
+		if (Profile.Kind == EComfyBackendKind::Router) Router = Backend;
+		if (Profile.Kind == EComfyBackendKind::Local) Desktop = Backend;
+	}
+	if (Router.IsNone() || Desktop.IsNone()) { AddWarning(TEXT("No Router or local fixture profile.")); return true; }
+	Comfy->SetActiveBackend(Desktop, false);
+	const TSharedRef<SComfyRunView> View = SNew(SComfyRunView);
+	const auto Visible = [&View](const TCHAR* Name) {
+		return Find(View, TEXT("STextBlock"), FText::FromString(Name), true).IsValid();
+	};
+	for (const bool bText : {true, false})
+	{
+		const auto Button = Find(View, TEXT("SButton"), FText::FromString(bText ? TEXT("Text to Material") : TEXT("Image to Material")));
+		if (!TestTrue(TEXT("Tatami card"), Button.IsValid())) return false;
+		StaticCastSharedPtr<SButton>(Button)->SimulateClick();
+		Comfy->SetActiveBackend(Router, false);
+		View->SlatePrepass(1.f);
+		TestTrue(TEXT("Generator stays open"), View->IsTextureGenerator());
+		TestFalse(TEXT("Router fixes the material maps"), Visible(TEXT("Base color")) || Visible(TEXT("Seamless")));
+		TestFalse(TEXT("Router fixes the model and size"), Visible(TEXT("Model")) || Visible(TEXT("Resolution")));
+		TestEqual(TEXT("Seed only applies to text"), Visible(TEXT("Seed")), bText);
+		TestTrue(TEXT("Clear credit notice"), Visible(TEXT("Uses credits")));
+		Comfy->SetActiveBackend(Desktop, false);
+		View->SlatePrepass(1.f);
+		TestTrue(TEXT("Workflow options return"), Visible(TEXT("Seamless")) && Visible(TEXT("Base color")));
+		const auto Back = Find(View, TEXT("SButton"), FText::FromString(TEXT("All apps")));
+		if (!Back) return false;
+		StaticCastSharedPtr<SButton>(Back)->SimulateClick();
+	}
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FComfyStudioHomeTest, "Comfy.Editor.Home.Navigation",

@@ -104,10 +104,14 @@ With Epic's Unreal MCP connected to your editor, use `list_toolsets` and `descri
 | --- | --- |
 | Check the active service | `ListBackends`, `CheckBackend`, `SetActiveBackend` |
 | Find the workflow and its inputs | `ListWorkflows`, `DescribeWorkflow`, `ImportWorkflow` |
-| Start a run and follow it | `RunWorkflow`, `WaitForJob`, `GetJob`, `ListJobs`, `CancelJob` |
+| Start a run and follow it | `RunWorkflow`, `WaitForJob`, `GetJob`, `ListJobs`, `DetachJob`, `ResumeJob`, `CancelJob` |
 | Create project assets | `ImportJobOutputs`, `CreateMaterialFromJob`, `GenerateMaterial` |
-| Use Router | `ListRouterModels`, `DescribeRouterModel`, `RunRouterModel` |
+| Use Router | `ListRouterModels`, `DescribeRouterModel`, `EstimateRouterModel`, `RunRouterModel`, `GetCreditReport` |
 | Show the editor panel | `OpenStudio` |
+
+Use a unique backend name for each payer. If two names differ only in capitalization, rename one in Project Settings. For paid Router requests, pass the same explicit backend name to the estimate and generation calls. Review the quote and credential source before authorizing a run. A project key can bill a different workspace from the one open in the browser.
+
+Use `DetachJob` to stop tracking an acknowledged remote request. `ResumeJob` looks up that request and collects missing files. If submission ended without a remote ID, check the provider before trying again. Repeating the generation call can incur another charge.
 
 For **Image to Material**, check `Desktop` and describe `image_tatami_i2mat`. The description reports missing nodes for the **active** backend. Pass the absolute path of an image accessible to the editor as `inputs.image`. For a project texture, export it to a PNG first. Call `RunWorkflow` with `backend` set to `Desktop` and `bAllowCreditSpend` set to `false`. Use the returned `job_id` with `WaitForJob` or `GetJob`. A wait timeout leaves the job running.
 
@@ -134,7 +138,35 @@ In a disposable editor project, enter `Automation RunTests Comfy.` in the consol
 
 The [backend loopback test](INTEGRATIONS.md#reproduce-the-checks) registers only when its Python harness supplies a port. Run the [Canvas reflection check](UNREAL_CANVAS.md#developer-checks) separately. See [SDK conformance coverage](../Tests/Conformance/coverage.json) for the portable workflow and Router fixtures.
 
+### Replay a local generation archive
+
+The optional `Comfy.Editor.Archive.Lethariel` regression uses the original 90-job test collection. Leave it off on machines without that private collection. To enable it in the disposable editor, add `-ComfyArchiveManifest="<path-to-sources.json>"` and `-ComfyArchiveJobs="<path-to-Saved/Comfy/Jobs>"` to the editor command line. Run `Automation RunTests Comfy.Editor.Archive`. Keep the collection outside the checkout.
+
+The test reads job records and Router responses, checks GLB and PNG headers, runs output selection and checks generated asset names. It makes no requests, imports no assets and writes no history. The regular suite uses synthetic files for actual import, replacement and browser checks.
+
 ### What we verified on UE 5.9 Win64
+
+The 0.3 restart check uses the same disposable project and two separate, rendering-enabled editor processes. Start with a fresh 32-digit hexadecimal ID for the dummy vault entry. Clear the Comfy key variables only in the test process. Use this PowerShell block with `$editor` and `$project` set to the full paths of the editor executable and scratch project.
+
+```powershell
+$probe = [guid]::NewGuid().ToString("N")
+foreach ($phase in "Write", "Read") {
+    $log = Join-Path (Split-Path $project) "restart-$phase.log"
+    & $editor $project -unattended -RenderOffscreen -NoSound -NoLiveCoding -nop4 `
+        "-ComfyBrowserProbe=$phase" "-ComfyVaultProbe=$probe" `
+        "-ExecCmds=Automation RunTests Comfy.Editor.BrowserProfile+Comfy.Settings.VaultRestart" `
+        "-TestExit=Automation Test Queue Empty" "-abslog=$log" | Out-Null
+    foreach ($name in "Comfy.Editor.BrowserProfile", "Comfy.Settings.VaultRestart") {
+        if (-not (Select-String -Path $log -SimpleMatch "Path={$name.$phase}" | Select-String -SimpleMatch "Result={Success}")) {
+            throw "Check $name in $log"
+        }
+    }
+}
+```
+
+Check the named results even when Unreal exits with code zero. These tests use synthetic browser data and a unique vault entry. Real Cloud sign-in, workspace recovery and logout need a separate interactive check.
+
+### Prior workflow checks
 
 - Both bundled Tatami graphs passed validation against ComfyUI 0.49.2. The editor tests cover workflow binding, backend handling, generator controls, saved inputs, and full and partial material imports.
 - Through Unreal MCP, Image to Material produced all five maps from a 512 × 512 source on Comfy Desktop. On standard Comfy Cloud we ran both workflows at 2048 × 2048, using the Text run's source PNG as the Image input. We checked all eleven files, including both 16-bit height maps, and verified both material instances in Unreal.

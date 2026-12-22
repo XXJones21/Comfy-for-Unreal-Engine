@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ComfyReplacement.h"
 #include "ComfyTypes.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/SCompoundWidget.h"
@@ -14,10 +15,6 @@ class SSearchBox;
 class SWidgetSwitcher;
 class UComfyJob;
 class UComfyWorkflow;
-class UMaterialInterface;
-class UMeshComponent;
-class UStaticMesh;
-class UStaticMeshComponent;
 class UTexture2D;
 struct FSlateBrush;
 
@@ -47,6 +44,7 @@ public:
 	void RefreshWorkflows();
 	bool IsHome() const;
 	bool IsTextureGenerator() const;
+	static bool UsingRouter();
 	void HandleBackendStatus(const FComfyBackendStatus& Status);
 	UComfyWorkflow* GetSelectedWorkflow() const { return SelectedWorkflow.Get(); }
 
@@ -69,6 +67,7 @@ private:
 	TSharedRef<SWidget> MakeInputCard(const FComfyWorkflowInput& Input);
 	TSharedRef<SWidget> MakeInputWidget(const FComfyWorkflowInput& Input);
 	TSharedRef<SWidget> MakeFileInput(const FComfyWorkflowInput& Input);
+	void SetFileInputPath(const FString& Name, const FString& Path);
 	void SetFileFromAsset(const FString& Name, UObject* Asset);
 	bool CanRun() const;
 	FReply OnRun();
@@ -91,6 +90,7 @@ private:
 	void OpenTextureGraph();
 	void EnhanceTexturePrompt();
 	void SubmitWorkflow(UComfyWorkflow* Workflow, TMap<FString, FString> Values, int32 Count);
+	void WatchJob(UComfyJob* Job, bool bGenerator);
 
 	// Main area
 	enum class EHomePage : uint8 { Home, Templates, Workflows, Recents };
@@ -126,6 +126,13 @@ private:
 	void SelectJob(UComfyJob* Job);
 	const FSlateBrush* GetJobBrush(const UComfyJob* Job, const FString& MapName = FString(), bool bThumbnail = false);
 	TSharedRef<SWidget> BuildMapPicker();
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FComfyMixedPreviewTest;
+#endif
+	TSharedRef<SWidget> BuildOutputPicker();
+	TSharedRef<SWidget> BuildOutputMenu();
+	FReply ChooseOutput(const FString& FileName);
+	bool CanImportPrimary() const;
 	FString SelectedMap;
 	FText GetPreviewText() const;
 	/** "Play", "Stop" or "Open" for a finished sound or mesh result; empty otherwise. */
@@ -140,8 +147,17 @@ private:
 	FReply OnRevert();
 	FReply OnShowInContentBrowser();
 	FReply OnOpenInGraphClicked();
-	TArray<UObject*> ImportJob(UComfyJob* Job);
-	void HandleJobFinished(UComfyJob* Job);
+	struct FImportPlan
+	{
+		FString Folder;
+		bool bAutomatic;
+		bool bMaterial;
+		bool bTileable;
+	};
+	FImportPlan CaptureImportPlan() const;
+	TArray<UObject*> ImportJob(UComfyJob* Job) { return ImportJob(Job, CaptureImportPlan()); }
+	TArray<UObject*> ImportJob(UComfyJob* Job, const FImportPlan& Plan);
+	void HandleJobFinished(UComfyJob* Job, const FImportPlan& Plan);
 	void SetStatus(const FText& Text, bool bError);
 
 	static FString TypeOf(const UComfyWorkflow* Workflow);
@@ -184,27 +200,11 @@ private:
 	FText Status;
 	bool bStatusIsError = false;
 
-	/** What each job put in the project, for Show in Content Browser and Replace. Keyed by job id. */
+	/** Live assets by job and selected deliverable. Saved references are resolved through ComfyImportHistory. */
 	TMap<FString, TArray<TWeakObjectPtr<UObject>>> ImportedAssets;
 
-	struct FPreviousMaterial
-	{
-		TWeakObjectPtr<UMeshComponent> Component;
-		int32 Slot = 0;
-		TWeakObjectPtr<UMaterialInterface> Material;
-	};
-	struct FPreviousMesh
-	{
-		TWeakObjectPtr<UStaticMeshComponent> Component;
-		TWeakObjectPtr<UStaticMesh> Mesh;
-	};
-	struct FReplacement
-	{
-		TArray<FPreviousMaterial> Materials;
-		TArray<FPreviousMesh> Meshes;
-	};
-	/** What Replace on selection changed, so Revert can put it back. Keyed by job id. */
-	TMap<FString, FReplacement> Replacements;
+	/** Only restore a change if that job's exact replacement is still present. */
+	TMap<FString, FComfyReplacement> Replacements;
 
 	struct FPreview
 	{

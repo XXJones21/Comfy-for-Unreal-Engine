@@ -6,6 +6,7 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "ComfyJob.h"
+#include "ComfyTatamiRouter.h"
 #include "ComfyProvenanceUserData.h"
 #include "ComfyTatamiGraph.h"
 #include "ComfyTextureRecipe.h"
@@ -346,6 +347,11 @@ bool FComfyTatamiImportTest::RunTest(const FString& Parameters)
 	Job->Outputs[3].Role = TEXT("base_color");
 	TestTrue(TEXT("History without workflow metadata recognized by maps"), UComfyEditorLibrary::IsTatamiJob(Job.Get()));
 	TestTrue(TEXT("Map names alone do not imply a normal convention"), CheckNormals(Import(), false));
+	Job->ModelId = ComfyTatamiRouter::ModelId(false);
+	const auto Routed = Import();
+	TestTrue(TEXT("Tatami Router keeps the five maps, material pair and Unreal normal orientation"),
+		Routed.Num() == 7 && CheckNormals(Routed, true));
+	Job->ModelId.Reset();
 	Job->WorkflowPath = TEXT("/ComfyUnreal/Workflows/image_tatami_i2mat.image_tatami_i2mat");
 	const auto Second = Import();
 	if (!TestEqual(TEXT("Image template needs no source output"), Second.Num(), 7)) return false;

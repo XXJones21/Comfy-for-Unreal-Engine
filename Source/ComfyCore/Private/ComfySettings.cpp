@@ -28,5 +28,14 @@ UComfySettings::UComfySettings()
 
 const FComfyBackendProfile* UComfySettings::FindBackend(FName Name) const
 {
-	return Backends.FindByPredicate([Name](const FComfyBackendProfile& Profile) { return Profile.Name == Name; });
+	if (Name.IsNone()) return nullptr;
+	const FComfyBackendProfile* Match = nullptr;
+	for (const auto& Profile : Backends)
+	{
+		if (Profile.Name != Name) continue;
+		// FName matching ignores case. Never silently choose one payer over another.
+		if (Match) return nullptr;
+		Match = &Profile;
+	}
+	return Match;
 }
