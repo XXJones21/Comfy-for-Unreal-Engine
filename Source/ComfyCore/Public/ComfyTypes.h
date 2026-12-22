@@ -76,8 +76,8 @@ struct COMFYCORE_API FComfyBackendProfile
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta = (EditCondition = "Kind == EComfyBackendKind::Local", EditConditionHides))
 	bool bFindLocalComfy = true;
 
-	/** Environment variable that holds this backend's API key. Checked before the per-user key in Editor Preferences. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
+	/** Shared project setting. Enter a variable name only, never a secret. Paste a key in the private API Key field instead. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta = (DisplayName = "API Key Environment Variable Name"))
 	FString ApiKeyEnvironmentVariable = TEXT("COMFY_API_KEY");
 
 	/** Send the Comfy account key with local runs so partner (API) nodes work. */

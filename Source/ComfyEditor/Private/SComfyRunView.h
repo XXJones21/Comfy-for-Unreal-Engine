@@ -47,6 +47,7 @@ public:
 	void RefreshWorkflows();
 	bool IsHome() const;
 	bool IsTextureGenerator() const;
+	static bool UsingRouter();
 	void HandleBackendStatus(const FComfyBackendStatus& Status);
 	UComfyWorkflow* GetSelectedWorkflow() const { return SelectedWorkflow.Get(); }
 
@@ -91,6 +92,7 @@ private:
 	void OpenTextureGraph();
 	void EnhanceTexturePrompt();
 	void SubmitWorkflow(UComfyWorkflow* Workflow, TMap<FString, FString> Values, int32 Count);
+	void WatchJob(UComfyJob* Job, bool bGenerator);
 
 	// Main area
 	enum class EHomePage : uint8 { Home, Templates, Workflows, Recents };

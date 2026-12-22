@@ -37,6 +37,15 @@ namespace ComfyHttp
 		{
 			return FString::Printf(TEXT("%s: couldn't connect. Check that the server is running and the URL in Project Settings > Plugins > Comfy is right."), *What);
 		}
+		// An authentication gateway can echo request details. Never surface its body.
+		if (Code == 401 || Code == 403)
+		{
+			return FString::Printf(TEXT("%s: access refused (%d). Check the credential and permissions for this backend."), *What, Code);
+		}
+		if (Code == 402)
+		{
+			return FString::Printf(TEXT("%s: out of credits (402). Add credits at platform.comfy.org."), *What);
+		}
 		FString Message;
 		if (Json.IsValid())
 		{
@@ -74,13 +83,10 @@ namespace ComfyHttp
 		{
 			Message = Body.Left(300);
 		}
-		if (Code == 401 || Code == 403)
+		if (Message.Contains(TEXT("comfyui-")) || Message.Contains(TEXT("Bearer ")) ||
+			Message.Contains(TEXT("X-API-Key")) || (Message.Contains(TEXT("://")) && Message.Contains(TEXT("?"))))
 		{
-			return FString::Printf(TEXT("%s: access refused (%d). Check the credential and permissions for this backend. %s"), *What, Code, *Message);
-		}
-		if (Code == 402)
-		{
-			return FString::Printf(TEXT("%s: out of credits (402). Add credits at platform.comfy.org. %s"), *What, *Message);
+			return FString::Printf(TEXT("%s failed with HTTP %d. The server response contained private data."), *What, Code);
 		}
 		return FString::Printf(TEXT("%s failed with HTTP %d: %s"), *What, Code, *Message);
 	}

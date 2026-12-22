@@ -9,6 +9,7 @@
 #include "ComfyRuntimeLibrary.h"
 #include "ComfySettings.h"
 #include "ComfySubsystem.h"
+#include "ComfyTatamiRouter.h"
 #include "ComfyWorkflow.h"
 #include "ContentBrowserModule.h"
 #include "DesktopPlatformModule.h"
@@ -582,6 +583,15 @@ UComfyWorkflow* SComfyRunView::FindWorkflowFor(const UComfyJob* Job) const
 		return Job->SourceWorkflow;
 	}
 	// A run from the project's history: by asset path, then source file, then name.
+	if (ComfyTatamiRouter::IsModel(Job->ModelId))
+	{
+		const FString Id = Job->ModelId == ComfyTatamiRouter::ModelId(true) ? TEXT("image_tatami_t2mat") : TEXT("image_tatami_i2mat");
+		for (const auto& Weak : Workflows)
+		{
+			if (Weak.IsValid() && TatamiId(Weak.Get()) == Id) return Weak.Get();
+		}
+		return nullptr;
+	}
 	for (const TWeakObjectPtr<UComfyWorkflow>& Weak : Workflows)
 	{
 		const UComfyWorkflow* Workflow = Weak.Get();
@@ -688,9 +698,12 @@ TSharedPtr<SWidget> SComfyRunView::MakeWelcomeCard() const
 	const FSimpleDelegate ShowGraph = OnShowGraph;
 	auto RemoveSavedKey = [CheckBackend]()
 	{
-		UComfyUserSettings* User = GetMutableDefault<UComfyUserSettings>();
-		User->ApiKey.Reset();
-		User->SaveConfig();
+		if (!UComfyUserSettings::ClearSavedApiKey())
+		{
+			FNotificationInfo Info(LOCTEXT("ClearKeyFailed", "Could not remove this project's saved Comfy API key. Check Editor Preferences."));
+			FSlateNotificationManager::Get().AddNotification(Info);
+			return;
+		}
 		CheckBackend.ExecuteIfBound();
 	};
 	const bool bKeyFromEnvironment = Active.KeySource == EComfyApiKeySource::Environment;
@@ -762,6 +775,16 @@ TSharedPtr<SWidget> SComfyRunView::MakeWelcomeCard() const
 			AddButton(LOCTEXT("GetDesktop", "Get Comfy Desktop"), []() { FPlatformProcess::LaunchURL(TEXT("https://www.comfy.org/download"), nullptr, nullptr); }, "Comfy.Button");
 		}
 		AddButton(LOCTEXT("ConnectUrl", "Connect to a URL..."), ShowSettings("Project", "ComfySettings"), "Comfy.Button.Ghost");
+	}
+	else if (Profile.Kind == EComfyBackendKind::Router && (Active.bApiKeyRefused || Active.KeySource == EComfyApiKeySource::None))
+	{
+		Title = LOCTEXT("RouterKeyTitle", "Connect Comfy Router");
+		Body = bKeyFromEnvironment
+			? LOCTEXT("RouterEnvRefused", "Router refused the environment key. Replace or remove it and restart Unreal.")
+			: Active.KeySource == EComfyApiKeySource::Session
+			? LOCTEXT("RouterSessionRefused", "Router refused this session's key. Clear or replace the session key first.")
+			: LOCTEXT("RouterKeyBody", "Add a valid API key for this project to run Tatami on Router. Cloud sign-in is separate.");
+		AddButton(LOCTEXT("RouterKeySettings", "API key settings"), ShowSettings("Editor", "ComfyUserSettings"), "Comfy.Button.Primary");
 	}
 	else if (Active.bNeedsSignIn && Active.bApiKeyRefused)
 	{
@@ -1218,9 +1241,11 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 					if (Files.Num() > 0)
 					{
 						static const TSet<FString> ImageExtensions = {TEXT("png"), TEXT("jpg"), TEXT("jpeg"), TEXT("webp"), TEXT("bmp"), TEXT("tif"), TEXT("tiff")};
-						if (IsTatamiForm() && !ImageExtensions.Contains(FPaths::GetExtension(Files[0]).ToLower()))
+						static const TSet<FString> RouterExtensions = {TEXT("png"), TEXT("jpg"), TEXT("jpeg"), TEXT("webp")};
+						if (IsTatamiForm() && !(UsingRouter() ? RouterExtensions : ImageExtensions).Contains(FPaths::GetExtension(Files[0]).ToLower()))
 						{
-							SetStatus(LOCTEXT("TatamiImageFile", "Drop a PNG, JPEG, WebP, BMP or TIFF image."), true);
+							SetStatus(UsingRouter() ? LOCTEXT("RouterImageFile", "Drop a PNG, JPEG or WebP image.")
+								: LOCTEXT("TatamiImageFile", "Drop a PNG, JPEG, WebP, BMP or TIFF image."), true);
 							return FReply::Handled();
 						}
 						InputValues.Add(Name, Files[0]);
@@ -1305,7 +1330,8 @@ TSharedRef<SWidget> SComfyRunView::MakeFileInput(const FComfyWorkflowInput& Inpu
 					TArray<FString> Files;
 					IDesktopPlatform* Platform = FDesktopPlatformModule::Get();
 					const void* Parent = FSlateApplication::Get().FindBestParentWindowHandleForDialogs(AsShared());
-					const FString Filter = IsTatamiForm() ? TEXT("Images|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff") : TEXT("All files (*.*)|*.*");
+					const FString Filter = !IsTatamiForm() ? TEXT("All files (*.*)|*.*") : UsingRouter()
+						? TEXT("Images|*.png;*.jpg;*.jpeg;*.webp") : TEXT("Images|*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tif;*.tiff");
 					if (Platform && Platform->OpenFileDialog(Parent, TEXT("Choose input file"), FPaths::ProjectDir(), TEXT(""), Filter, EFileDialogFlags::None, Files) && Files.Num() > 0)
 					{
 						InputValues.Add(Name, FPaths::ConvertRelativePathToFull(Files[0]));
@@ -1410,7 +1436,10 @@ TSharedRef<SWidget> SComfyRunView::BuildRunBar()
 					.ButtonStyle(&Style(), "Comfy.Button.Primary")
 					.HAlign(HAlign_Center).VAlign(VAlign_Center)
 					.IsEnabled(this, &SComfyRunView::CanRun)
-					.ToolTipText_Lambda([this]() { return CanRun() ? FText::GetEmpty() : LOCTEXT("RunDisabled", "Connect a backend first. The status line at the top says what's wrong."); })
+					.ToolTipText_Lambda([this]() {
+						if (UsingRouter()) return LOCTEXT("RouterWorkflow", "Router runs Tatami in Texture Generator. Choose a workflow backend to run this graph.");
+						return CanRun() ? FText::GetEmpty() : LOCTEXT("RunDisabled", "Connect a backend first. The status line at the top says what's wrong.");
+					})
 					.OnClicked(this, &SComfyRunView::OnRun)
 					[
 						SNew(STextBlock).TextStyle(&Style(), "Comfy.Text.Title").Text(LOCTEXT("Run", "Run"))
@@ -1420,10 +1449,21 @@ TSharedRef<SWidget> SComfyRunView::BuildRunBar()
 		];
 }
 
+bool SComfyRunView::UsingRouter()
+{
+	FComfyBackendProfile Profile;
+	const auto* Comfy = UComfySubsystem::Get();
+	return Comfy && Comfy->GetBackendProfile(NAME_None, Profile) && Profile.Kind == EComfyBackendKind::Router;
+}
+
 bool SComfyRunView::CanRun() const
 {
 	// Not while the active backend is known to be unreachable: the run would only fail.
-	return SelectedWorkflow.IsValid() && (!ActiveStatus.IsSet() || ActiveStatus->bReachable);
+	const auto* Comfy = UComfySubsystem::Get();
+	FComfyBackendProfile Profile;
+	if (!SelectedWorkflow.IsValid() || !Comfy || !Comfy->GetBackendProfile(NAME_None, Profile)) return false;
+	if (Profile.Kind == EComfyBackendKind::Router && !IsTextureGenerator()) return false;
+	return !ActiveStatus.IsSet() || ActiveStatus->Backend != Profile.Name || ActiveStatus->bReachable;
 }
 
 FReply SComfyRunView::OnRun()
@@ -1489,33 +1529,38 @@ void SComfyRunView::SubmitWorkflow(UComfyWorkflow* Workflow, TMap<FString, FStri
 
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
-		UComfyJob* Job = Comfy->RunWorkflow(Workflow, Values, NAME_None);
-		if (!Job)
-		{
-			continue;
-		}
-		if (bGenerator)
+		WatchJob(Comfy->RunWorkflow(Workflow, Values, NAME_None), bGenerator);
+	}
+}
+
+void SComfyRunView::WatchJob(UComfyJob* Job, bool bGenerator)
+{
+	if (!Job) return;
+	if (bGenerator)
+	{
+		// Router already recorded the exact inputs. Local model and map choices do not apply.
+		if (Job->BackendKind != EComfyBackendKind::Router)
 		{
 			Generator->Record(*Job);
 			if (Job->IsFinished()) Job->SaveRecord();
-			Generator->Pending = Job;
-			if (!Job->IsFinished() || Job->Succeeded()) Generator->AdvanceSeed();
-			SelectJob(Job);
 		}
-		if (Job->IsFinished())
-		{
-			HandleJobFinished(Job);
-			continue;
-		}
-		TWeakPtr<SComfyRunView> WeakThis = SharedThis(this);
-		Job->OnFinishedNative.AddLambda([WeakThis](UComfyJob* Finished)
-		{
-			if (const TSharedPtr<SComfyRunView> This = WeakThis.Pin())
-			{
-				This->HandleJobFinished(Finished);
-			}
-		});
+		Generator->Pending = Job;
+		if (!Job->IsFinished() || Job->Succeeded()) Generator->AdvanceSeed();
+		SelectJob(Job);
 	}
+	if (Job->IsFinished())
+	{
+		HandleJobFinished(Job);
+		return;
+	}
+	TWeakPtr<SComfyRunView> WeakThis = SharedThis(this);
+	Job->OnFinishedNative.AddLambda([WeakThis](UComfyJob* Finished)
+	{
+		if (const TSharedPtr<SComfyRunView> This = WeakThis.Pin())
+		{
+			This->HandleJobFinished(Finished);
+		}
+	});
 }
 
 // Gallery ------------------------------------------------------------------------------------

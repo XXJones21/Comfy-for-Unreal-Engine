@@ -1,6 +1,7 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfyEditorLibrary.h"
+#include "ComfyTatamiRouter.h"
 #include "ComfyEditorModule.h"
 #include "ComfyTatamiGraph.h"
 #include "Framework/Docking/TabManager.h"
@@ -417,7 +418,7 @@ namespace ComfyEditorPrivate
 
 	static bool HasTatamiSource(const UComfyJob& Job)
 	{
-		return IsTatamiSource(Job.WorkflowSource) || IsTatamiSource(Job.WorkflowPath)
+		return ComfyTatamiRouter::IsModel(Job.ModelId) || IsTatamiSource(Job.WorkflowSource) || IsTatamiSource(Job.WorkflowPath)
 			|| (Job.Workflow && (IsTatamiSource(Job.Workflow->SourceFile) || IsTatamiSource(Job.Workflow->GetName())));
 	}
 

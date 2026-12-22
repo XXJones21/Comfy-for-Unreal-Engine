@@ -7,11 +7,14 @@
 #include "ComfyGraphPins.h"
 #include "ComfyInputsCustomization.h"
 #include "ComfyInputsLibrary.h"
+#include "ComfyKeyCustomization.h"
+#include "ComfySettings.h"
 #include "EdGraphUtilities.h"
 #include "SComfyStudio.h"
 #include "Framework/Docking/TabManager.h"
 #include "HAL/PlatformMisc.h"
 #include "Interfaces/IPluginManager.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/Paths.h"
 #include "PropertyEditorModule.h"
 #include "Styling/AppStyle.h"
@@ -69,6 +72,14 @@ void FComfyEditorModule::StartupModule()
 	RegisterCanvasExtension();
 	FComfyEditorStyle::Register();
 
+	// Migrate old preference keys even when an environment override wins for this session.
+	FString Legacy;
+	if (!IsRunningCommandlet() && GConfig && GConfig->GetString(TEXT("/Script/ComfyCore.ComfyUserSettings"),
+		TEXT("ApiKey"), Legacy, GEditorPerProjectIni) && !Legacy.IsEmpty())
+	{
+		UComfyUserSettings::GetSavedApiKeyState();
+	}
+
 	FGlobalTabmanager::Get()->RegisterNomadTabSpawner(StudioTabName, FOnSpawnTab::CreateRaw(this, &FComfyEditorModule::SpawnStudioTab))
 		.SetDisplayName(LOCTEXT("StudioTabTitle", "Comfy Studio"))
 		.SetTooltipText(LOCTEXT("StudioTabTooltip", "Run ComfyUI workflows and import the results."))
@@ -84,6 +95,10 @@ void FComfyEditorModule::StartupModule()
 	// Comfy Inputs variables show their workflow's inputs as a form.
 	FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");
 	PropertyModule.RegisterCustomPropertyTypeLayout(FComfyInputs::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FComfyInputsCustomization::MakeInstance));
+	for (UClass* Settings : { UComfySettings::StaticClass(), UComfyUserSettings::StaticClass() })
+	{
+		PropertyModule.RegisterCustomClassLayout(Settings->GetFName(), FOnGetDetailCustomizationInstance::CreateStatic(&FComfyKeyCustomization::MakeInstance));
+	}
 	PropertyModule.NotifyCustomizationModuleChanged();
 
 	// Comfy Inputs can carry meshes, sounds and textures with source art; only the editor can write those to files.
@@ -105,6 +120,8 @@ void FComfyEditorModule::ShutdownModule()
 	if (FPropertyEditorModule* PropertyModule = FModuleManager::GetModulePtr<FPropertyEditorModule>("PropertyEditor"))
 	{
 		PropertyModule->UnregisterCustomPropertyTypeLayout(FComfyInputs::StaticStruct()->GetFName());
+		PropertyModule->UnregisterCustomClassLayout(UComfySettings::StaticClass()->GetFName());
+		PropertyModule->UnregisterCustomClassLayout(UComfyUserSettings::StaticClass()->GetFName());
 	}
 	if (PinFactory.IsValid())
 	{

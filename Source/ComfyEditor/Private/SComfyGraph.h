@@ -91,6 +91,10 @@ private:
 	FDelegateHandle RefreshAccountHandle;
 	TSharedPtr<FComfyStudioAccount> Controls;
 	uint32 ActionSerial = 0;
+#if PLATFORM_WINDOWS
+	bool bConfirmedLogin = false;
+	FString ConfirmedWorkspace;
+#endif
 
 	FText Message;
 	bool bMessageIsError = false;

@@ -6,6 +6,7 @@
 #include "ComfyEditorStyle.h"
 #include "ComfyRuntimeLibrary.h"
 #include "ComfySubsystem.h"
+#include "ComfyTatamiRouter.h"
 #include "ComfyTextureEnhance.h"
 #include "ComfyTextureState.h"
 #include "SComfyMaterialPreview.h"
@@ -118,8 +119,14 @@ namespace ComfyTextureUI
 		return Comfy && Comfy->GetBackendProfile(NAME_None, Profile) && Profile.Kind != EComfyBackendKind::Local;
 	}
 
+	static EVisibility WorkflowControls()
+	{
+		return SComfyRunView::UsingRouter() ? EVisibility::Collapsed : EVisibility::Visible;
+	}
+
 	static FText Cost(const FComfyTextureState& State)
 	{
+		if (SComfyRunView::UsingRouter()) return LOCTEXT("RouterCost","Uses credits");
 		if (State.IsPartner()) return LOCTEXT("PartnerCost","Uses partner credits");
 		if (!Hosted()) return {};
 		FComfyBackendProfile Profile;
@@ -214,6 +221,7 @@ void SComfyRunView::RestoreTextureInputs(const UComfyJob& Job)
 void SComfyRunView::OpenTextureGraph()
 {
 	const UComfyJob* Job = SelectedJob.Get();
+	if (Job && ComfyTatamiRouter::IsModel(Job->ModelId)) return;
 	UComfyWorkflow* Base = FindWorkflowFor(Job);
 	const auto* Comfy = UComfySubsystem::Get();
 	if (!Job || !Comfy || !Base) return;
@@ -261,7 +269,8 @@ void SComfyRunView::RunTexture()
 {
 	FComfyTextureState& G = *Generator;
 	if (G.Busy()) return;
-	if (G.bText && (G.Draft.Prompt.Len() > 2000 || G.Draft.Prompt.TrimStartAndEnd().IsEmpty()))
+	const bool bRouter = UsingRouter();
+	if (!bRouter && G.bText && (G.Draft.Prompt.Len() > 2000 || G.Draft.Prompt.TrimStartAndEnd().IsEmpty()))
 	{
 		SetStatus(LOCTEXT("PromptLimit","Enter a surface description of up to 2,000 characters."), true);
 		return;
@@ -272,6 +281,15 @@ void SComfyRunView::RunTexture()
 		return;
 	}
 	if (G.Seed.IsEmpty()) G.Draft.Seed = UComfyRuntimeLibrary::NewSeed();
+	if (bRouter)
+	{
+		auto* Comfy = UComfySubsystem::Get();
+		if (!Comfy) return;
+		SetStatus({}, false);
+		if (!G.bText) G.Image = InputValues.FindRef(TEXT("image"));
+		WatchJob(Comfy->RunTatamiRouter(G.bText, G.Draft.Prompt, G.Draft.Seed, G.Image, Comfy->GetActiveBackend(), true), true);
+		return;
+	}
 	FString Error;
 	FComfyTextureRecipe Recipe = G.Draft;
 	Recipe.b4K &= G.bText && G.Model() && G.Model()->bBig;
@@ -355,19 +373,27 @@ TSharedRef<SWidget> SComfyRunView::TextureModelMenu()
 TSharedRef<SWidget> SComfyRunView::TextureControls()
 {
 	auto Form = SNew(SVerticalBox);
-	const auto Heading = [&Form](const FText& Text)
+	const auto Heading = [&Form](const FText& Text, bool bWorkflowOnly = false)
 	{
-		Form->AddSlot().AutoHeight().Padding(0,18,0,8)[Label(Text,"Comfy.Text.Title")];
+		Form->AddSlot().AutoHeight()[SNew(SBox).Padding(0,18,0,8)
+			.Visibility_Lambda([bWorkflowOnly](){ return bWorkflowOnly ? WorkflowControls() : EVisibility::Visible; })
+			[Label(Text,"Comfy.Text.Title")]];
 	};
 	Heading(LOCTEXT("From","From"));
 	Form->AddSlot().AutoHeight()[Segments(LOCTEXT("Text","Text"), LOCTEXT("Image","Image"),
 		[this](){ return Generator->bText; }, [this](bool bText){ SwitchTextureMode(bText); })];
+	Form->AddSlot().AutoHeight()
+	[SNew(SBox).Padding(0,14,0,0).Visibility_Lambda([](){ return UsingRouter() ? EVisibility::Visible : EVisibility::Collapsed; })
+		[SNew(STextBlock).AutoWrapText(true).TextStyle(&Theme(),"Comfy.Text.Muted")
+		.Text_Lambda([this](){ return Generator->bText
+			? LOCTEXT("RouterText","Tatami on Router chooses the model and resolution. You get the source texture and five seamless maps.")
+			: LOCTEXT("RouterImage","Router uploads your image to Comfy and returns five seamless maps. Choose a PNG, JPEG or WebP up to 25 MiB and 32 megapixels."); })]];
 
 	if (Generator->bText)
 	{
-		Heading(LOCTEXT("Model","Model"));
+		Heading(LOCTEXT("Model","Model"), true);
 		Form->AddSlot().AutoHeight()
-		[SNew(SComboButton).ButtonStyle(&Theme(),"Comfy.Home.Tile").ContentPadding(FMargin(14,11))
+		[SNew(SComboButton).Visibility_Static(&WorkflowControls).ButtonStyle(&Theme(),"Comfy.Home.Tile").ContentPadding(FMargin(14,11))
 			.OnGetMenuContent(this,&SComfyRunView::TextureModelMenu)
 			.ButtonContent()[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Title")
 			.Text_Lambda([this]()
@@ -379,7 +405,7 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		[SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().VAlign(VAlign_Center)[Label(LOCTEXT("Prompt","Prompt"),"Comfy.Text.Title")]
 		+ SHorizontalBox::Slot().AutoWidth()
-		[SNew(SButton).ButtonStyle(&Theme(),"Comfy.Home.Nav").ContentPadding(FMargin(8,5))
+		[SNew(SButton).Visibility_Static(&WorkflowControls).ButtonStyle(&Theme(),"Comfy.Home.Nav").ContentPadding(FMargin(8,5))
 			.ToolTipText(LOCTEXT("EnhanceTip","Rewrite the description with Qwen 3.5 on the selected backend. Cloud uses credits."))
 			.IsEnabled_Lambda([this](){ return CanRun() && !Generator->Busy() && !Generator->Draft.Prompt.TrimStartAndEnd().IsEmpty() && Generator->Draft.Prompt.Len() <= 2000; })
 			.OnClicked_Lambda([this](){ EnhanceTexturePrompt(); return FReply::Handled(); })
@@ -391,10 +417,16 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 			.Text_Lambda([this](){ return FText::FromString(Generator->Draft.Prompt); })
 			.OnTextChanged_Lambda([this](const FText& Text){ Generator->Draft.Prompt = Text.ToString(); })]];
 		Form->AddSlot().AutoHeight()[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Error")
-			.Visibility_Lambda([this](){ return Generator->Draft.Prompt.Len() > 2000 ? EVisibility::Visible : EVisibility::Collapsed; })
-			.Text(LOCTEXT("TooLong","Shorten your prompt to 2,000 characters."))];
+			.AutoWrapText(true).Text_Lambda([this]()
+			{
+				const auto& Prompt = Generator->Draft.Prompt;
+				if (!UsingRouter()) return Prompt.Len() > 2000 ? LOCTEXT("TooLong","Shorten your prompt to 2,000 characters.") : FText::GetEmpty();
+				FString Error;
+				if (!Prompt.IsEmpty()) ComfyTatamiRouter::ValidatePrompt(Prompt, Error);
+				return FText::FromString(Error);
+			})];
 		Form->AddSlot().AutoHeight()
-		[SNew(SVerticalBox).Visibility_Lambda([this](){ return Generator->Model() && Generator->Model()->bBig ? EVisibility::Visible : EVisibility::Collapsed; })
+		[SNew(SVerticalBox).Visibility_Lambda([this](){ return !UsingRouter() && Generator->Model() && Generator->Model()->bBig ? EVisibility::Visible : EVisibility::Collapsed; })
 			+ SVerticalBox::Slot().AutoHeight().Padding(0,16,0,8)[Label(LOCTEXT("Resolution","Resolution"),"Comfy.Text.Title")]
 			+ SVerticalBox::Slot().AutoHeight()[Segments(LOCTEXT("TwoK","2K"),LOCTEXT("FourK","4K"),
 				[this](){ return !Generator->Draft.b4K; }, [this](bool b2K){ Generator->Draft.b4K = !b2K; })]];
@@ -421,25 +453,26 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		{
 			if (Input.Type == EComfyInputType::File) Form->AddSlot().AutoHeight()[MakeFileInput(Input)];
 		}
-		Form->AddSlot().AutoHeight().Padding(0,6,0,0)[Label(LOCTEXT("SourceSize","Uses the source image dimensions."),"Comfy.Text.Muted")];
+		Form->AddSlot().AutoHeight()[SNew(SBox).Visibility_Static(&WorkflowControls).Padding(0,6,0,0)
+			[Label(LOCTEXT("SourceSize","Uses the source image dimensions."),"Comfy.Text.Muted")]];
 	}
 
 	auto Seam = Toggle(LOCTEXT("Seamless","Seamless"),
 		[this](){ return Generator->CanSeam() && Generator->Draft.bSeamless; },[this](bool b){ Generator->Draft.bSeamless = b; });
 	Seam->SetEnabled(TAttribute<bool>::CreateLambda([this](){ return Generator->CanSeam(); }));
 	Seam->SetToolTipText(LOCTEXT("SeamlessTip","Wrap the texture at its edges for tiling. Available for compatible models."));
-	Form->AddSlot().AutoHeight().Padding(0,14,0,4)[Seam];
-	Heading(LOCTEXT("MaterialMaps","Material maps"));
+	Form->AddSlot().AutoHeight()[SNew(SBox).Visibility_Static(&WorkflowControls).Padding(0,14,0,4)[Seam]];
+	Heading(LOCTEXT("MaterialMaps","Material maps"), true);
 	for (const auto& Role : Roles())
 	{
 		if (Role.Name == TEXT("texture")) continue;
-		Form->AddSlot().AutoHeight()[Toggle(Role.Label,
+		Form->AddSlot().AutoHeight()[SNew(SBox).Visibility_Static(&WorkflowControls)[Toggle(Role.Label,
 			[this,Name=Role.Name](){ return Generator->Draft.Maps.Contains(Name); },
-			[this,Name=Role.Name](bool b){ if (b) Generator->Draft.Maps.Add(Name); else Generator->Draft.Maps.Remove(Name); })];
+			[this,Name=Role.Name](bool b){ if (b) Generator->Draft.Maps.Add(Name); else Generator->Draft.Maps.Remove(Name); })]];
 	}
 	Form->AddSlot().AutoHeight()
 	[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Muted")
-		.Visibility_Lambda([this](){ return Generator->Draft.Maps.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed; })
+		.Visibility_Lambda([this](){ return !UsingRouter() && Generator->Draft.Maps.IsEmpty() ? EVisibility::Visible : EVisibility::Collapsed; })
 		.Text_Lambda([this](){ return Generator->bText ? LOCTEXT("SourceOnly","Only the source texture will be saved.") : LOCTEXT("NeedMap","Select at least one material map."); })];
 	Form->AddSlot().AutoHeight().Padding(0,18,0,6)
 	[SNew(SExpandableArea).InitiallyCollapsed(true).Padding(0)
@@ -461,6 +494,22 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		[SNew(SScrollBox)+ SScrollBox::Slot()[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Muted")
 			.AutoWrapText(true).ColorAndOpacity_Lambda([this](){ return bStatusIsError ? FSlateColor(FLinearColor(1,.38f,.24f)) : FSlateColor::UseForeground(); })
 			.Text_Lambda([this](){ return Status; }).ToolTipText_Lambda([this](){ return Status; })]]]
+	+ SVerticalBox::Slot().AutoHeight()
+	[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Muted").AutoWrapText(true)
+		.Text_Lambda([this]()
+		{
+			const auto* Comfy = UComfySubsystem::Get();
+			if (!Comfy || !ActiveStatus.IsSet() || ActiveStatus->Backend != Comfy->GetActiveBackend()) return FText::GetEmpty();
+			if (!ActiveStatus->bReachable) return FText::FromString(ActiveStatus->Summary);
+			if (ActiveStatus->bApiKeyRefused) return LOCTEXT("BrowserFallback","Using Cloud sign-in because the key was refused");
+			switch (ActiveStatus->KeySource)
+			{
+			case EComfyApiKeySource::Environment: return LOCTEXT("Environment","Using environment key");
+			case EComfyApiKeySource::Session: return LOCTEXT("Session","Using session key");
+			case EComfyApiKeySource::EditorPreferences: return LOCTEXT("Project","Using saved project key");
+			default: return FText::GetEmpty();
+			}
+		})]
 	+ SVerticalBox::Slot().AutoHeight().Padding(0,0,0,8)
 	[SNew(SComboButton).ButtonStyle(&Theme(),"Comfy.Home.Tile").MenuPlacement(MenuPlacement_AboveAnchor)
 		.ContentPadding(FMargin(14,10)).OnGetMenuContent(this,&SComfyRunView::BuildBackendMenu)
@@ -476,9 +525,19 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		})]]]
 	+ SVerticalBox::Slot().AutoHeight()
 	[SNew(SButton).ButtonStyle(&Theme(),"Comfy.Home.Action").HAlign(HAlign_Center).ContentPadding(FMargin(8,12))
-		.IsEnabled_Lambda([this](){ return Generator->Busy() || (CanRun() && (Generator->bText
-			? Generator->Model() && !Generator->Draft.Prompt.TrimStartAndEnd().IsEmpty() && Generator->Draft.Prompt.Len() <= 2000
-			: !Generator->Draft.Maps.IsEmpty())); })
+		.IsEnabled_Lambda([this]()
+		{
+			if (Generator->Busy()) return true;
+			if (!CanRun()) return false;
+			if (UsingRouter())
+			{
+				FString Error;
+				return Generator->bText ? ComfyTatamiRouter::ValidatePrompt(Generator->Draft.Prompt, Error) : !InputValues.FindRef(TEXT("image")).IsEmpty();
+			}
+			return Generator->bText
+				? Generator->Model() && !Generator->Draft.Prompt.TrimStartAndEnd().IsEmpty() && Generator->Draft.Prompt.Len() <= 2000
+				: !Generator->Draft.Maps.IsEmpty();
+		})
 		.OnClicked_Lambda([this]()
 		{
 			if (auto* Job = Generator->Busy()) Job->Cancel();
@@ -490,7 +549,7 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Title").ColorAndOpacity(FLinearColor::Black).Text_Lambda([this]()
 		{
 			if (Generator->Busy()) return LOCTEXT("Cancel","Cancel");
-			return Generator->bText && Generator->Draft.Maps.IsEmpty() ? LOCTEXT("MakeTexture","Make texture") : LOCTEXT("Make","Make material");
+			return !UsingRouter() && Generator->bText && Generator->Draft.Maps.IsEmpty() ? LOCTEXT("MakeTexture","Make texture") : LOCTEXT("Make","Make material");
 		})]
 		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(10,0,0,0)
 		[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text").ColorAndOpacity(FLinearColor(.055f,.055f,.055f))
@@ -546,7 +605,7 @@ TSharedRef<SWidget> SComfyRunView::TextureStage()
 			[SNew(STextBlock).AutoWrapText(true).TextStyle(&Theme(),"Comfy.Home.NavText")
 			.Text(LOCTEXT("Instructions","Choose Text to create a source texture or Image to supply your own. Only enabled maps are generated.\n\nDrag the preview to orbit, scroll to zoom and double-click to reset. Preview settings do not change exported files.\n\nCloud and partner models use credits. Local runs require the selected models in ComfyUI."))]]]
 	+ SHorizontalBox::Slot().HAlign(HAlign_Right)
-	[Action(LOCTEXT("OpenOriginal","Original template"),[this](){ OnOpenTemplate.ExecuteIfBound(TatamiId(SelectedWorkflow.Get())); },"Comfy.Home.Nav")]]
+	[SNew(SBox).Visibility_Static(&WorkflowControls)[Action(LOCTEXT("OpenOriginal","Original template"),[this](){ OnOpenTemplate.ExecuteIfBound(TatamiId(SelectedWorkflow.Get())); },"Comfy.Home.Nav")]]]
 	+ SVerticalBox::Slot().FillHeight(1)
 	[SNew(SBorder).BorderImage(Brush("Comfy.Home.Rail")).Padding(8)
 		[SNew(SVerticalBox)
@@ -669,10 +728,12 @@ TSharedRef<SWidget> SComfyRunView::TextureTools()
 			[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text").Text_Lambda([this](){ return FText::FromString(LexToString(Generator->Repeat) + TEXT("×")); })]];
 	auto Actions = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
-		[Action(LOCTEXT("OpenGraph","Open in ComfyUI"),[this]()
+		[SNew(SBox).Visibility_Lambda([this](){
+			return SelectedJob.IsValid() && ComfyTatamiRouter::IsModel(SelectedJob->ModelId) ? EVisibility::Collapsed : WorkflowControls();
+		})[Action(LOCTEXT("OpenGraph","Open in ComfyUI"),[this]()
 		{
 			OpenTextureGraph();
-		})]
+		})]]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0,6,0,0)
 		[SNew(SComboButton).ButtonStyle(&Theme(),"Comfy.Home.Tile").MenuPlacement(MenuPlacement_AboveAnchor).ContentPadding(FMargin(12,7))
 			.ButtonContent()[Label(LOCTEXT("Export","Export"))].OnGetMenuContent(this,&SComfyRunView::TextureExportMenu)];

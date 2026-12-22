@@ -8,7 +8,7 @@
 // Account actions use the Cloud frontend's own Pinia stores. Only public display fields leave the page.
 (() => {
   'use strict';
-  const VERSION = 7;
+  const VERSION = 8;
   if (window.__comfyUnreal && window.__comfyUnreal.version === VERSION) {
     window.__comfyUnreal.reportAccount(true);
     return;
@@ -88,6 +88,11 @@
       workspaceId: '', workspace: '', workspaces: [],
       canSignOut: false, canSwitchWorkspace: false,
     };
+    // A cold page can spend several ticks loading IndexedDB and its session
+    // cookie. Keep the sidebar in a waiting state until auth has settled.
+    if (!account.signedIn && (auth?.isAuthenticated !== false || auth.isInitialized === false || auth.loading)) {
+      account.restoring = true;
+    }
     if (account.signedIn) {
       const user = auth.sessionUser || auth.currentUser || {};
       account.displayName = label(user.displayName) || label(user.name) || label(auth.currentUser?.displayName);

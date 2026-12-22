@@ -87,6 +87,22 @@ bool FComfyBackendSubmissionTest::RunTest(const FString& Parameters)
 
 	ComfyHttp::FResponse Response;
 	Response.bConnected = true;
+	Response.Json = ComfyBackendTests::Object(TEXT(R"({"error":"echoed-private-value"})"));
+	for (int32 Code : {401, 402, 403})
+	{
+		Response.Code = Code;
+		TestFalse(TEXT("An auth or billing gateway must not echo its body"), Response.Describe(TEXT("Probe")).Contains(TEXT("echoed-private-value")));
+	}
+	Response.Code = 400;
+	Response.Json.Reset();
+	for (const auto* Detail : {TEXT("Bearer sample-private"), TEXT("X-API-Key: sample-private"), TEXT("https://store.example/a?signature=sample-private")})
+	{
+		Response.Body = Detail;
+		TestFalse(TEXT("Private details are not shown"), Response.Describe(TEXT("Probe")).Contains(TEXT("sample-private")));
+	}
+	Response.Body = TEXT("Missing prompt");
+	TestTrue(TEXT("Ordinary validation messages remain actionable"), Response.Describe(TEXT("Probe")).Contains(Response.Body));
+	Response.Body.Reset();
 	Response.Code = 429;
 	TestEqual(TEXT("Unpaced 429"), ComfyApiV2::RetryDelay(Response, 60.), 0.f);
 	Response.Json = ComfyBackendTests::Object(TEXT(R"({"error":{"code":"queue_full"}})"));

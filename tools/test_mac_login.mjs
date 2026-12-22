@@ -47,7 +47,7 @@ function make({ responses = [grant, pending, complete], site = origin, child = f
   env.window = env.self = env;
   env.top = child ? {} : env;
   env.finish = async (_config, token, active) => { assert.ok(active()); sessions.push(token); };
-  vm.runInNewContext('(()=>{\n' + (realSdk ? firebase : '') + '\n;' + login + "('page', " + (realSdk ? 'ComfyFirebase.finish' : 'finish') + ');})()', env);
+  vm.runInNewContext('(()=>{\n' + (realSdk ? firebase : '') + '\n;' + login + "('page', " + (realSdk ? 'ComfyFirebase.finish' : 'finish') + ", '1.2.3');})()", env);
   return { api:env.__comfyMacLogin, stores:root.__vue_app__.config.globalProperties.$pinia._s, handlers, requests, events, sessions, changes, auth, data, location,
     phases:()=>events.map(event => event[1]) };
 }
@@ -60,6 +60,7 @@ test('Desktop code binds the system browser to a per-attempt S256 verifier kept 
   assert.equal(p.requests.length,3);
   const [create, exchange] = p.requests;
   assert.equal(create[0],origin + '/api/auth/desktop-login-codes');
+  assert.equal(JSON.parse(create[1].body).app_version, 'unreal-1.2.3');
   assert.equal(exchange[0],create[0] + '/exchange');
   for (const [,opts] of p.requests) {
     assert.equal(opts.redirect,'error');

@@ -1,7 +1,7 @@
 // Copyright Comfy Org. All Rights Reserved.
 // Only the page holds the verifier and Firebase credentials. Native code opens a fixed
 // Cloud URL and accepts events only for the top-level document it injected this into.
-(function installMacLogin(pageId, finish) {
+(function installMacLogin(pageId, finish, version) {
   'use strict';
   const origin = 'https://cloud.comfy.org';
   if (window !== window.top || location.origin !== origin) return;
@@ -71,7 +71,7 @@
       const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
       if (!active()) return;
-      const grant = await post('', { platform: 'darwin', app_version: 'unreal-0.2.0',
+      const grant = await post('', { platform: 'darwin', app_version: 'unreal-' + version,
         code_challenge: encode(new Uint8Array(digest)) }, attempt.signal);
       if (!active()) return;
       const { code, expires_in: ttl, poll_interval: interval } = grant;

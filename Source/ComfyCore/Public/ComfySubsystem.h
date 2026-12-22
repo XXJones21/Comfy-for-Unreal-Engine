@@ -11,6 +11,7 @@ class UComfyJob;
 class UComfyWorkflow;
 class IComfyBackend;
 class IComfyPageChannel;
+class FJsonObject;
 
 DECLARE_DYNAMIC_DELEGATE_OneParam(FComfyBackendStatusDelegate, const FComfyBackendStatus&, Status);
 DECLARE_DYNAMIC_DELEGATE_TwoParams(FComfyTextResultDelegate, bool, bSuccess, const FString&, Text);
@@ -68,6 +69,12 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
 	UComfyJob* RunRouterModel(const FString& ModelId, const FString& RequestJson, UPARAM(meta = (ComfyBackend = "true")) FName Backend = NAME_None);
+
+	/** Run the hosted Tatami model. Image mode uploads the explicitly supplied local file.
+	 * Both modes produce a complete tileable PBR map set. Requires permission to spend credits. */
+	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
+	UComfyJob* RunTatamiRouter(bool bText, const FString& Prompt, int64 Seed, const FString& ImageFile,
+		UPARAM(meta = (ComfyBackend = "true")) FName Backend, bool bAllowCreditSpend);
 
 	/** Bind typed values to a Router schema before a paid request. Requires explicit spend permission. */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Router")
@@ -233,7 +240,8 @@ private:
 	void DownloadOutputs(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend, int32 Index);
 
 	void RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString StatusUrl, FString ResponseUrl, double StartSeconds);
-	void RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString ResponseUrl);
+	void SubmitRouterRequest(UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key, const TSharedPtr<FJsonObject>& Body);
+	void RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString ResponseUrl, double StartSeconds);
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UComfyJob>> Jobs;

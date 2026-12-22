@@ -513,12 +513,14 @@ bool SComfyRunView::AddMaterialTemplates()
 					+ SWrapBox::Slot()
 					[
 						SNew(SButton).ButtonStyle(&Theme(),"Comfy.Home.Nav").ContentPadding(FMargin(8,7)).OnClicked_Lambda(Open)
+						.Visibility_Lambda([](){ return UsingRouter() ? EVisibility::Collapsed : EVisibility::Visible; })
 						.ToolTipText(LOCTEXT("GraphHint","Open the original ComfyUI template in a new tab."))
 						[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text").Text(LOCTEXT("OpenGraph","Open in Graph"))]
 					]
 					+ SWrapBox::Slot()
 					[
 						SNew(SComboButton).ButtonStyle(&Theme(),"Comfy.Home.Nav").ContentPadding(FMargin(8,7))
+						.Visibility_Lambda([](){ return UsingRouter() ? EVisibility::Collapsed : EVisibility::Visible; })
 						.OnGetMenuContent_Lambda([Id]() { return ComfyHome::ModelList(Id); })
 						.ButtonContent()[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text").Text(LOCTEXT("Models","Models"))]
 					]

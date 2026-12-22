@@ -88,6 +88,41 @@ function mockPage({ origin = 'https://cloud.comfy.org', billing, authOverrides, 
     events, replies, posts, api, call: window.__comfyUnreal.call, act: window.__comfyUnreal.accountAction };
 }
 
+test('Restoring a browser profile waits for Cloud auth and workspaces before enabling jobs', async () => {
+  const page = mockPage({ authOverrides: { isAuthenticated: false, isInitialized: false } });
+  assert.equal(page.last().restoring, true);
+  assert.equal(page.last().sessionReady, false);
+  assert.deepEqual(page.reads, []);
+  page.stores.delete('auth');
+  page.tick();
+  assert.equal(page.last().restoring, true);
+  page.stores.set('auth', page.auth);
+  Object.assign(page.auth, { isAuthenticated: true, isInitialized: true });
+  page.team.initState = 'loading';
+  page.tick();
+  await page.call('early', 'queue', { promptJson: '{}' });
+  assert.equal(page.replies.early.ok, false);
+  assert.deepEqual(page.posts, []);
+  page.team.activeWorkspaceId = 'team';
+  page.team.initState = 'ready';
+  page.tick();
+  await flush();
+  assert.equal(page.last().workspaceId, 'team');
+  assert.equal(page.last().sessionReady, true);
+  assert.equal(page.last().restoring, undefined);
+  assert.deepEqual(page.actions, []);
+});
+
+test('An expired session allows login after the page finishes restoring', async () => {
+  const page = mockPage({ authOverrides: { isAuthenticated: false, loading: true } });
+  assert.equal(page.last().restoring, true);
+  page.auth.loading = false;
+  page.tick();
+  assert.equal(page.last().restoring, undefined);
+  assert.equal(page.last().signedIn, false);
+  assert.equal(page.last().sessionReady, false);
+});
+
 test('Cloud account exposes only display fields and uses the official switch and logout actions', async () => {
   const page = mockPage();
   await flush();

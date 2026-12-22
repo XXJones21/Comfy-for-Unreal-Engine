@@ -136,6 +136,28 @@ The [backend loopback test](INTEGRATIONS.md#reproduce-the-checks) registers only
 
 ### What we verified on UE 5.9 Win64
 
+The 0.3 restart check uses the same disposable project and two separate, rendering-enabled editor processes. Start with a fresh 32-digit hexadecimal ID for the dummy vault entry. Clear the Comfy key variables only in the test process. Use this PowerShell block with `$editor` and `$project` set to the full paths of the editor executable and scratch project.
+
+```powershell
+$probe = [guid]::NewGuid().ToString("N")
+foreach ($phase in "Write", "Read") {
+    $log = Join-Path (Split-Path $project) "restart-$phase.log"
+    & $editor $project -unattended -RenderOffscreen -NoSound -NoLiveCoding -nop4 `
+        "-ComfyBrowserProbe=$phase" "-ComfyVaultProbe=$probe" `
+        "-ExecCmds=Automation RunTests Comfy.Editor.BrowserProfile+Comfy.Settings.VaultRestart" `
+        "-TestExit=Automation Test Queue Empty" "-abslog=$log" | Out-Null
+    foreach ($name in "Comfy.Editor.BrowserProfile", "Comfy.Settings.VaultRestart") {
+        if (-not (Select-String -Path $log -SimpleMatch "Path={$name.$phase}" | Select-String -SimpleMatch "Result={Success}")) {
+            throw "Check $name in $log"
+        }
+    }
+}
+```
+
+Check the named results even when Unreal exits with code zero. These tests use synthetic browser data and a unique vault entry. Real Cloud sign-in, workspace recovery and logout need a separate interactive check.
+
+### Prior workflow checks
+
 - Both bundled Tatami graphs passed validation against ComfyUI 0.49.2. The editor tests cover workflow binding, backend handling, generator controls, saved inputs, and full and partial material imports.
 - Through Unreal MCP, Image to Material produced all five maps from a 512 × 512 source on Comfy Desktop. On standard Comfy Cloud we ran both workflows at 2048 × 2048, using the Text run's source PNG as the Image input. We checked all eleven files, including both 16-bit height maps, and verified both material instances in Unreal.
 - These checks cover the bundled defaults. Availability and performance vary by model and backend.

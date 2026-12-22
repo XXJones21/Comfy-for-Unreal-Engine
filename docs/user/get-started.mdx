@@ -23,9 +23,7 @@ The **Graph** view uses Unreal's embedded web browser. On Mac, [sign in to Comfy
 
 1. **Get the plugin ZIP**
 
-   On Apple Silicon, [build the Mac ZIP](../MACOS.md). Close Unreal, extract the ZIP and continue with step 2.
-
-   On Windows, download [ComfyUnreal-0.2.0-UE5.9-Win64.zip](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/download/v0.2.0/ComfyUnreal-0.2.0-UE5.9-Win64.zip) from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP.
+   Download the **Win64** or **notarized Mac** ZIP from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP. The 0.3 preview features below require a build from source on [Windows](../DEVELOPMENT.md#build-from-source) or [Mac](../MACOS.md).
 
    This package targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
 
@@ -66,7 +64,7 @@ On Home, the backend picker and **Settings** are at the bottom of the sidebar. I
 | **Check** or **Retry** | Checks that the backend answers and accepts your key. |
 | **Settings** | Opens **Project Settings > Plugins > Comfy**, where the backends are defined. |
 
-For a single model call with **Comfy Router**, use **Run Comfy Router Model** in Blueprint or `RunRouterModel` through [Unreal MCP](../DEVELOPMENT.md). Router needs an API key. Choose a workflow backend for Studio templates, including Tatami.
+For a single model call with **Comfy Router**, use **Run Comfy Router Model** in Blueprint or `RunRouterModel` through [Unreal MCP](../DEVELOPMENT.md). Router needs an API key. In 0.3, both Tatami cards also work with Router in Texture Generator. Other Studio templates need a workflow backend.
 
 ## Connect a backend
 
@@ -84,6 +82,8 @@ If a control is unavailable, choose **Open Comfy Cloud** to manage the account t
 
 A valid configured API key takes priority over your sign-in. If runs appear in a different workspace, check the key source and **Project ID** in your backend profile.
 
+In 0.3, sign in once after upgrading. Reopen Studio in the same project to restore your Cloud session. If the session expires, the browser cache is cleared or you move the project, sign in again. **Log out** ends the browser session. Use **Remove** in the key settings to delete a saved API key separately.
+
 Your sign-in is kept between editor sessions. It's stored in your project's `Saved/Comfy/Browser` folder.
 
 > **Warning**
@@ -95,8 +95,8 @@ Your sign-in is kept between editor sessions. It's stored in your project's `Sav
 An API key lets Studio submit jobs directly to Comfy Cloud. Use a key when the profile specifies a **Project ID**.
 
 1. Create a key at [platform.comfy.org/profile/api-keys](https://platform.comfy.org/profile/api-keys).
-2. Open **Editor Preferences > Plugins > Comfy**. On the **Sign in to Comfy Cloud** card, **Use an API key instead** opens this page for you.
-3. Paste the key into the key field. The key is saved in your own editor preferences, never in the project's config files.
+2. Open **Editor Preferences > Plugins > Comfy**. In 0.3 the same **API Key** row is also available in **Project Settings > Plugins > Comfy**.
+3. In 0.3, paste into the masked field and click **Save** or press **Enter**. The field clears after saving. Check for the saved status. Use **Remove** to delete it. The separate environment variable field is for a variable name only.
 4. In the backend picker, select **Comfy Cloud**, then click **Check** or **Retry**.
 
 With the default Comfy Cloud profile, Studio uses the first available key in this order.
@@ -104,7 +104,9 @@ With the default Comfy Cloud profile, Studio uses the first available key in thi
 1. `COMFY_API_KEY`.
 2. `COMFY_CLOUD_API_KEY`, the variable comfy-cli uses.
 3. A key set for this editor session from Blueprint, Python or C++.
-4. **Editor Preferences > Plugins > Comfy**.
+4. The saved key for this project and OS user.
+
+The 0.3 plugin uses Windows Credential Manager or macOS Keychain. A different user, machine or project path needs its own entry. When upgrading, Studio verifies the secure copy before removing an old key from the per-user preferences file. If a warning remains, check access to the credential store and preferences file. Older backups can still contain a key.
 
 > **Note**
 >
@@ -145,6 +147,10 @@ For the two material cards, go to [Texture Generator](#create-a-pbr-material-wit
 ### Create a PBR material with Comfy Tatami
 
 On **Home**, select **Open in Run** on either Tatami card. Both open **Texture Generator**. Switch between **Text** and **Image** at the top of the form. **All apps** returns to Home.
+
+**Router in 0.3** takes a prompt and seed in Text mode, or an explicitly selected PNG, JPEG or WebP in Image mode. Image mode uploads the file to Comfy when you click **Make material**. Use a file up to 25 MiB and 32 megapixels, with sides from 64 to 8192 pixels. Both modes use credits and return five seamless maps. Text also returns the original texture. You can preview, export and import the result in Unreal.
+
+**Workflow backends** let you choose the model, resolution and maps as described below. Use Desktop or Cloud if you need to edit the graph.
 
 | Start with | What to do |
 | --- | --- |
@@ -410,7 +416,7 @@ Check where the card says the rejected key came from.
 
 For the default Comfy Cloud profile with no **Project ID**, you can also choose **Sign in instead**.
 
-Comfy Studio doesn't send a refused key again until the key changes. Hover the card text to see Comfy Cloud's own message.
+Comfy Studio stops using the refused key until the key changes. Authentication errors omit the server's response body to avoid exposing private values.
 
 </details>
 

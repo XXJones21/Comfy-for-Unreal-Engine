@@ -70,14 +70,17 @@ bool FComfyLoopbackTest::RunTest(const FString& Parameters)
 	Router.Kind = EComfyBackendKind::Router;
 	Router.BaseUrl = Base + TEXT("/router");
 	Router.ProjectId.Reset();
+	FComfyBackendProfile NoSpend = Router;
+	NoSpend.Name = FName(*(TEXT("MockNoSpend") + Parameters));
+	NoSpend.bAllowCreditSpend = false;
 
 	auto Settings = GetMutableDefault<UComfySettings>();
-	const TArray<FName> Names = {Native.Name, Denied.Name, V2.Name, Router.Name};
+	const TArray<FName> Names = {Native.Name, Denied.Name, V2.Name, Router.Name, NoSpend.Name};
 	for (FName Name : Names)
 	{
 		if (!TestNull(TEXT("No existing profile collision"), Settings->FindBackend(Name))) return false;
 	}
-	Settings->Backends.Append({Native, Denied, V2, Router});
+	Settings->Backends.Append({Native, Denied, V2, Router, NoSpend});
 	const TMap<FString, FString> Values = {{TEXT("source"), Input}};
 	auto Free = Comfy->RunWorkflowChecked(Workflow, Values, Native.Name, false);
 	auto Refused = Comfy->RunWorkflowChecked(Workflow, Values, Denied.Name, false);
@@ -85,12 +88,22 @@ bool FComfyLoopbackTest::RunTest(const FString& Parameters)
 	const FString Request = TEXT(R"({"prompt":"fixture","seed":9007199254740993})");
 	auto* Routed = Comfy->RunRouterModel(TEXT("provider/model"), Request, Router.Name);
 	auto* Ambiguous = Comfy->RunRouterModel(TEXT("provider/failed"), Request, Router.Name);
+	// Both credit switches must be checked before uploading the selected image.
+	auto* BlockedCall = Comfy->RunTatamiRouter(false, {}, 0, Input, Router.Name, false);
+	auto* BlockedProfile = Comfy->RunTatamiRouter(false, {}, 0, Input, NoSpend.Name, true);
+	for (const auto* Blocked : {BlockedCall, BlockedProfile})
+	{
+		TestTrue(TEXT("Refused Tatami request before submission"), Blocked && Blocked->State == EComfyJobState::Failed && Blocked->RemoteId.IsEmpty());
+	}
+	auto* FromText = Comfy->RunTatamiRouter(true, TEXT("Weathered red brick"), 9007199254740991LL, {}, Router.Name, true);
+	auto* FromImage = Comfy->RunTatamiRouter(false, {}, 0, Input, Router.Name, true);
 	// An artist changing the asset while uploads run should not change this job.
 	Workflow->Outputs[0].Name = TEXT("after_submit");
 	const double Deadline = FPlatformTime::Seconds() + 40.;
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Names, Free, Refused, Paid, Routed, Ambiguous, Settings, Deadline]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Names, Free, Refused, Paid, Routed, Ambiguous, FromText, FromImage, Input, Settings, Deadline]()
 	{
-		if ((!Free->IsFinished() || !Refused->IsFinished() || !Paid->IsFinished() || !Routed->IsFinished() || !Ambiguous->IsFinished()) && FPlatformTime::Seconds() < Deadline) return false;
+		for (const auto* Job : {Free, Refused, Paid, Routed, Ambiguous, FromText, FromImage})
+			if (Job && !Job->IsFinished() && FPlatformTime::Seconds() < Deadline) return false;
 		Settings->Backends.RemoveAll([&Names](const FComfyBackendProfile& Profile) { return Names.Contains(Profile.Name); });
 		TestTrue(TEXT("Deny unknown spend before upload"), Refused->State == EComfyJobState::Failed && Refused->RemoteId.IsEmpty());
 		TestTrue(TEXT("Router job succeeded via trusted fallback links: ") + Routed->ErrorMessage, Routed->Succeeded());
@@ -101,6 +114,55 @@ bool FComfyLoopbackTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Replay key survives reload"), FailedRecord && FailedRecord->IdempotencyKey == Ambiguous->IdempotencyKey);
 		TestEqual(TEXT("Job project"), Paid->ProjectId, FString(TEXT("p-fixture")));
 		TestFalse(TEXT("Remember submission key"), Paid->IdempotencyKey.IsEmpty());
+		for (UComfyJob* Job : {FromText, FromImage})
+		{
+			if (!TestNotNull(TEXT("Tatami job"), Job) || !TestTrue(TEXT("Tatami completed. ") + Job->ErrorMessage, Job->Succeeded())) continue;
+			const bool bText = Job == FromText;
+			const FString Folder = Job->GetOutputDirectory();
+			auto* Saved = UComfyJob::LoadRecord(GetTransientPackage(), Folder);
+			if (!TestNotNull(TEXT("Read Tatami history"), Saved)) continue;
+			TestEqual(TEXT("Tatami backend"), Saved->BackendKind, EComfyBackendKind::Router);
+			TestEqual(TEXT("Tatami queue id"), Saved->RemoteId, FString(bText ? TEXT("queue-text") : TEXT("queue-image")));
+			TestEqual(TEXT("Tatami model"), Saved->ModelId,
+				FString(bText ? TEXT("comfy-cloud/comfy-tatami-text-to-material") : TEXT("comfy-cloud/comfy-tatami-image-to-material")));
+			TestEqual(TEXT("Tatami workflow"), FPaths::GetBaseFilename(Saved->WorkflowSource),
+				FString(bText ? TEXT("image_tatami_t2mat") : TEXT("image_tatami_i2mat")));
+			TestTrue(TEXT("Tatami digest survived reload"), !Job->GraphSha256.IsEmpty() && Saved->GraphSha256 == Job->GraphSha256);
+			if (bText)
+			{
+				TestEqual(TEXT("Tatami prompt"), Saved->Inputs.FindRef(TEXT("prompt")), FString(TEXT("Weathered red brick")));
+				TestEqual(TEXT("Tatami exact seed"), Saved->Inputs.FindRef(TEXT("seed")), FString(TEXT("9007199254740991")));
+			}
+			else
+			{
+				TestTrue(TEXT("Tatami source stays local in history"), FPaths::IsSamePath(Saved->Inputs.FindRef(TEXT("image")), Input));
+			}
+			for (const TCHAR* File : {TEXT("job.json"), TEXT("result.json")})
+			{
+				FString Record;
+				if (!FPaths::FileExists(Folder / File)) continue;
+				TestTrue(TEXT("Read saved Tatami data"), FFileHelper::LoadFileToString(Record, *(Folder / File)));
+				TestFalse(TEXT("No signed URLs or credentials in Tatami history"), Record.Contains(TEXT("sig=tatami-")) || Record.Contains(TEXT("fixture-only")));
+			}
+			TestEqual(TEXT("Full set of Tatami outputs"), Saved->Outputs.Num(), bText ? 6 : 5);
+			for (const TCHAR* Key : {TEXT("basecolor"), TEXT("normal"), TEXT("roughness"), TEXT("ao"), TEXT("height"), TEXT("texture")})
+			{
+				const FString Name(Key);
+				if (!bText && Name == TEXT("texture")) continue;
+				FComfyOutputFile Map;
+				if (!TestTrue(TEXT("Downloaded ") + Name, Saved->GetOutput(Name, Map))) continue;
+				FString Role = Name;
+				if (Name == TEXT("basecolor")) Role = TEXT("base_color");
+				if (Name == TEXT("ao")) Role = TEXT("ambient_occlusion");
+				TestEqual(TEXT("Portable role for ") + Name, Map.Role, Role);
+				TestEqual(TEXT("Image kind for ") + Name, Map.Kind, EComfyOutputKind::Image);
+				TestEqual(TEXT("PNG extension for ") + Name, FPaths::GetExtension(Map.LocalPath), FString(TEXT("png")));
+				TArray<uint8> Bytes;
+				// PNG IHDR stores bit depth directly after width and height.
+				TestTrue(TEXT("PNG bit depth for ") + Name, FFileHelper::LoadFileToArray(Bytes, *Map.LocalPath)
+					&& Bytes.Num() >= 26 && Bytes[0] == 0x89 && Bytes[24] == (Name == TEXT("height") ? 16 : 8));
+			}
+		}
 		for (UComfyJob* Job : {Free, Paid})
 		{
 			if (!TestTrue(Job->Backend.ToString() + TEXT(" completed. ") + Job->ErrorMessage, Job->Succeeded())) continue;

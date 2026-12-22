@@ -19,7 +19,7 @@ class COMFYCORE_API UComfySettings : public UDeveloperSettings
 public:
 	UComfySettings();
 
-	/** Services this project can run workflows on. Keys never go here; see Editor Preferences > Plugins > Comfy. */
+	/** Services this project can run workflows on. Use API Key above for a secret. Backend key variables are environment variable names only. */
 	UPROPERTY(config, EditAnywhere, Category = "Backends")
 	TArray<FComfyBackendProfile> Backends;
 
@@ -48,8 +48,16 @@ public:
 	const FComfyBackendProfile* FindBackend(FName Name) const;
 };
 
+enum class EComfySavedApiKeyState : uint8
+{
+	Empty,
+	Saved,
+	Unavailable,
+	LegacyPending
+};
+
 /**
- * Per-user Comfy settings, never committed (Saved/Config/.../EditorPerProjectUserSettings.ini).
+ * Per-user Comfy preferences for this project. The API key is held by the operating system.
  * Editor Preferences > Plugins > Comfy.
  */
 UCLASS(config = EditorPerProjectUserSettings, meta = (DisplayName = "Comfy"))
@@ -62,9 +70,11 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Comfy")
 	FName ActiveBackend;
 
-	/** Your Comfy API key (comfyui-...), used for Cloud, deployments, Router and partner nodes. An environment variable named on the backend wins over this. */
-	UPROPERTY(config, EditAnywhere, Category = "Comfy", meta = (PasswordField = true))
-	FString ApiKey;
+	// Never reflect key material. INI, settings import/export and property copy must not see it.
+	static FString GetSavedApiKey();
+	static EComfySavedApiKeyState GetSavedApiKeyState();
+	static bool SaveApiKey(const FString& Key);
+	static bool ClearSavedApiKey();
 
 	virtual FName GetContainerName() const override { return TEXT("Editor"); }
 	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }

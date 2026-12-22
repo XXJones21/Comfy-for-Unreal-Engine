@@ -7,6 +7,7 @@
 #include "ComfyWorkflow.h"
 #include "Backends/ComfyBackend.h"
 #include "Dom/JsonObject.h"
+#include "Interfaces/IPluginManager.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
@@ -18,6 +19,10 @@
 void UComfyJob::RecordGraph(const TSharedPtr<FJsonObject>& Graph)
 {
 	GraphSha256 = ComfyJson::Digest(Graph);
+	if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("ComfyUnreal")))
+	{
+		RecordedSdkVersion = TEXT("comfy-unreal/") + Plugin->GetDescriptor().VersionName;
+	}
 }
 
 FString UComfyJob::GetProvenanceJson() const
@@ -33,7 +38,7 @@ FString UComfyJob::GetProvenanceJson() const
 	Record->SetObjectField(TEXT("backend"), Profile);
 	Record->SetStringField(TEXT("graph_sha256"), GraphSha256);
 	Record->SetObjectField(TEXT("inputs"), UsedInputs ? UsedInputs.ToSharedRef() : MakeShared<FJsonObject>());
-	Record->SetStringField(TEXT("sdk_version"), TEXT("comfy-unreal/0.2.0"));
+	if (!RecordedSdkVersion.IsEmpty()) Record->SetStringField(TEXT("sdk_version"), RecordedSdkVersion);
 	Record->SetStringField(TEXT("created_at"), CreatedAt.ToIso8601());
 	return ComfyHttp::JsonToString(Record);
 }
@@ -311,6 +316,7 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 			&& (*Record)->TryGetStringField(TEXT("graph_sha256"), Digest) && ComfyJson::IsDigest(Digest))
 		{
 			Job->GraphSha256 = Digest;
+			(*Record)->TryGetStringField(TEXT("sdk_version"), Job->RecordedSdkVersion);
 			if ((*Record)->TryGetObjectField(TEXT("inputs"), Used)) Job->UsedInputs = *Used;
 		}
 		Root->TryGetStringField(TEXT("title"), Job->Title);

@@ -178,4 +178,8 @@ public:
 	/** Set by the subsystem so Cancel can reach Router jobs. */
 	TFunction<void()> CancelHandler;
 	double LastActivitySeconds = 0.0;
+
+private:
+	/** Version of the plugin that submitted this graph, retained across upgrades. */
+	FString RecordedSdkVersion;
 };

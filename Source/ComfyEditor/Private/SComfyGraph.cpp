@@ -1,6 +1,7 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "SComfyGraph.h"
+#include "ComfyBrowserProfile.h"
 #include "ComfyCoreModule.h"
 #include "ComfyStudioAccount.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -342,10 +343,23 @@ void SComfyGraph::HandleAccount(const FString& AccountJson)
 	}
 	// Ready before the subsystem hears of it, so the Cloud check it starts can use the page.
 	Channel->bSignedIn = Controls->bSessionReady && !Controls->bPending;
-	if (Channel->bSignedIn || (!Account.bSignedIn && Comfy->GetCloudAccount().bSignedIn && !Controls->bPending))
+	// A signed-in page may still be loading the workspace. Remember to open it
+	// next time, but never enable jobs until that workspace has been confirmed.
+	if (!Controls->bPending && (Account.bSignedIn || !Controls->bWaitingForSession))
 	{
-		Controls->SetRestoreSession(Channel->bSignedIn);
+		Controls->SetRestoreSession(Account.bSignedIn);
 	}
+#if PLATFORM_WINDOWS
+	// Chromium batches cookie writes. Request a flush on confirmed transitions,
+	// even if the editor is closed before the next scheduled commit.
+	if (!Controls->bPending && !Controls->bWaitingForSession &&
+		(bConfirmedLogin != Account.bSignedIn || ConfirmedWorkspace != Controls->WorkspaceId))
+	{
+		bConfirmedLogin = Account.bSignedIn;
+		ConfirmedWorkspace = Controls->WorkspaceId;
+		ComfyBrowserProfile::FlushCloud();
+	}
+#endif
 	// Send an empty account through reloads. The confirmed session will trigger a fresh Cloud probe.
 	Comfy->SetCloudAccount(Channel->bSignedIn ? Account : FComfyCloudAccount());
 }
@@ -453,16 +467,27 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 		return;
 	}
 
-	// A persistent context keeps the Comfy Cloud sign-in between sessions.
-	FBrowserContextSettings Context(TEXT("ComfyUnreal"));
-	Context.CookieStorageLocation = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Comfy") / TEXT("Browser"));
-	Context.bPersistSessionCookies = true;
-
+	IWebBrowserSingleton* Singleton = WebBrowser->GetSingleton();
+	const bool bCloud = Controls && FComfyStudioAccount::IsCloudUrl(Url);
 	FCreateBrowserWindowSettings Settings;
 	Settings.InitialURL = Url;
 	Settings.BrowserFrameRate = 60;
-	Settings.Context = Context;
-	const TSharedPtr<IWebBrowserWindow> Window = WebBrowser->GetSingleton()->CreateBrowserWindow(Settings);
+	Settings.bJSBindingsInMainFrameOnly = bCloud;
+	Settings.Context = ComfyBrowserProfile::ForProject(*Singleton, bCloud);
+	const TSharedPtr<IWebBrowserWindow> Window = Singleton->CreateBrowserWindow(Settings);
+	if (!Window)
+	{
+		BrowserHost->SetContent(SNew(SBox).Padding(12)[SNew(STextBlock).AutoWrapText(true)
+			.Text(LOCTEXT("BrowserFailed", "The embedded browser could not start. Close other editor instances and retry."))]);
+		Browser.Reset();
+		LoadedUrl = Url;
+		return;
+	}
+	if (bCloud && Settings.Context.IsSet() && Settings.Context->CookieStorageLocation.IsEmpty())
+	{
+		FSlateNotificationManager::Get().AddNotification(FNotificationInfo(
+			LOCTEXT("PrivateSession", "The browser cache is unavailable. Comfy Cloud sign-in will last only for this editor session.")));
+	}
 
 	BrowserHost->SetContent(
 		SAssignNew(Browser, SWebBrowser, Window)
@@ -545,8 +570,8 @@ void SComfyGraph::InstallBrowserLogin()
 	LoginPageId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	bLoginReady = bLoginPending = bLoginFinishing = false;
 	Browser->ExecuteJavascript(FString::Printf(
-		TEXT("(()=>{if(window!==top||location.origin!=='https://cloud.comfy.org')return;\n%s\n;%s('%s',ComfyFirebase.finish);})()"),
-		*Firebase, *Login, *LoginPageId));
+		TEXT("(()=>{if(window!==top||location.origin!=='https://cloud.comfy.org')return;\n%s\n;%s('%s',ComfyFirebase.finish,%s);})()"),
+		*Firebase, *Login, *LoginPageId, *ComfyGraphPrivate::JsString(Plugin->GetDescriptor().VersionName)));
 }
 
 void SComfyGraph::HandleBrowserLogin(const FString& PageId, const FString& Phase, const FString& Code)
