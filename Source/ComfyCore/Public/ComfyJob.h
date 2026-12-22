@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "ComfyTypes.h"
+#include "ComfyCredits.h"
 #include "ComfyJob.generated.h"
 
 class UComfyWorkflow;
@@ -64,6 +65,9 @@ public:
 	/** Router model id, for Router jobs. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
 	FString ModelId;
+
+	/** Router list price and latest server-reported credits. Kept separate from Cloud workflow usage. */
+	FComfyJobCredits Credits;
 
 	/** Display name: the workflow or model. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
@@ -159,8 +163,36 @@ public:
 	/** The job as JSON: state, progress, outputs and error. Used by the agent toolset. */
 	FString ToJson() const;
 
-	/** Writes the finished job to job.json beside its outputs, so the project's runs survive a restart. */
-	void SaveRecord() const;
+	/** Write a sanitized checkpoint to job.json beside its outputs. */
+	bool SaveRecord() const;
+
+	UFUNCTION(BlueprintPure, Category = "Comfy|Job")
+	bool CanDetach() const;
+
+	UFUNCTION(BlueprintPure, Category = "Comfy|Job")
+	bool CanResume() const;
+
+	/** The service completed generation. A transfer failure should never cause a new submission. */
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	bool bGenerationCompleted = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	bool bTransferFailed = false;
+
+	/** A remote cancel was requested but the request's final outcome is still unknown. */
+	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
+	bool bCancellationPending = false;
+
+	void ConfirmCanceled(const FString& Message);
+	void NoteLateCancellation();
+
+	/** Ignore late HTTP callbacks when an older attempt has detached. */
+	uint32 RecoveryAttempt = 0;
+	void FailTransfer(const FString& Message);
+	void Interrupt(const FString& Message);
+	bool CanReuseDownloadedOutput(const FComfyOutputFile& File) const;
+	void MarkOutputDownloaded(const FComfyOutputFile& File);
+	void InvalidateDownload(const FString& FileName) { DownloadedSizes.Remove(FileName); }
 
 	/**
 	 * A finished job read back from its folder under Saved/Comfy/Jobs. Folders from before job.json
@@ -180,6 +212,16 @@ public:
 	double LastActivitySeconds = 0.0;
 
 private:
+	friend class UComfySubsystem;
+	/** A per-job digest of profile/credential context. Never store the credential or service URLs. */
+	FString RecoveryScope;
+	bool bBrowserJob = false;
+	bool bFetchingVariant = false;
+	TArray<FComfyOutputFile> PreviousOutputs;
+	TMap<FString, int64> DownloadedSizes;
+	TArray<FComfyWorkflowOutput> OutputBindings;
+	bool RestorePreviousSelection(const FString& Message);
+
 	/** Version of the plugin that submitted this graph, retained across upgrades. */
 	FString RecordedSdkVersion;
 };

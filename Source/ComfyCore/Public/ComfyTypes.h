@@ -110,6 +110,8 @@ enum class EComfyJobState : uint8
 	Succeeded,
 	Failed,
 	Canceled,
+	/** No local work is running. A known remote request can be checked again without submitting. */
+	Interrupted,
 };
 
 UENUM(BlueprintType)
@@ -490,6 +492,9 @@ struct COMFYCORE_API FComfyCloudAccount
 	/** The active workspace when it's a team one; empty for a personal workspace. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")
 	FString Workspace;
+
+	/** Stable workspace identity for matching page-backed runs. Never display or serialize it in a project manifest. */
+	FString WorkspaceId;
 
 	/** Free runs left this period, or -1 when the account has no free-run allowance. */
 	UPROPERTY(BlueprintReadOnly, Category = "Comfy")

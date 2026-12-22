@@ -53,6 +53,7 @@ bool FComfyStudioAccount::ReadReport(const TSharedPtr<FJsonObject>& Json, FComfy
 		Json->TryGetNumberField(TEXT("freeRunsAllowance"), Out.FreeRunsAllowance);
 		bHasCredits = Json->TryGetNumberField(TEXT("credits"), Out.Credits);
 		Json->TryGetStringField(TEXT("workspaceId"), WorkspaceId);
+		Out.WorkspaceId = WorkspaceId;
 		Json->TryGetBoolField(TEXT("canSignOut"), bCanSignOut);
 		Json->TryGetBoolField(TEXT("canSwitchWorkspace"), bCanSwitchWorkspace);
 

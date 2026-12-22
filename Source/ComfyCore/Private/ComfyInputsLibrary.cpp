@@ -166,6 +166,7 @@ namespace ComfyInputsPrivate
 	{
 		const auto Checked = ComfyInterface::FromText(Input, Value, OutError);
 		if (!Checked) return false;
+		if (Input.Type == EComfyInputType::File && !ComfyWorkflowInputs::ValidateFile(Input, Value, OutError)) return false;
 		Value = ComfyInterface::TextOf(Checked);
 		return true;
 	}
@@ -222,6 +223,11 @@ bool UComfyInputsLibrary::ResolveComfyInputs(const UComfyWorkflow* Workflow, con
 		{
 			// An unset asset pin leaves the input as the workflow has it.
 			continue;
+		}
+		if (ComfyWorkflowInputs::IsImage(*Input) && !Asset->IsA<UTexture>())
+		{
+			OutError = FString::Printf(TEXT("Input '%s' needs a texture or image file."), *Input->Name);
+			return false;
 		}
 		if (!bExportAssets)
 		{

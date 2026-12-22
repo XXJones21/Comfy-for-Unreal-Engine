@@ -22,6 +22,11 @@ REQUIRED_TESTS = {
     "Comfy.Editor.Home.Account", "Comfy.Job.ProvenanceVersion",
     "Comfy.Settings.ProjectKey", "Comfy.Editor.Settings.MaskedKey", "Comfy.Editor.Home.RouterTatami",
     "Comfy.Router.Tatami.Upload", "Comfy.Router.Tatami.DownloadedMap",
+    "Comfy.Editor.Privacy.StreamerMode", "Comfy.Editor.Privacy.Connections",
+    "Comfy.Backend.Recovery.Cloud", "Comfy.Router.Credits", "Comfy.Router.MixedOutputs",
+    "Comfy.Editor.Import.Variants", "Comfy.Editor.Replacement.ConflictSafety",
+    "Comfy.Workflow.StarterInputs", "Comfy.Studio.ReopenRun",
+    "Comfy.Job.HistoryFilter", "Comfy.Router.ProfileSelection", "Comfy.Editor.Gallery.MixedOutputs",
 }
 
 # UAT packages whole directories from FilterPlugin.ini. Stage only distributable
@@ -184,6 +189,13 @@ def build(engine, work):
                          f"-abslog={log}"], work / "canvas-console.log", env, 600)
     if "Comfy Canvas smoke test passed with 8 workflows." not in log.read_text(encoding="utf-8-sig", errors="replace"):
         raise RuntimeError(f"Canvas adapter check failed. See {log}.")
+
+    # The backend tests register only in the harness process with a loopback port.
+    script = plugins / "ComfyUnreal/tools/test_comfy_backends.py"
+    log = work / "loopback.log"
+    run_logged([sys.executable, "-B", script, engine / EDITOR, project], log, env, 360)
+    if "Loopback backend checks passed." not in log.read_text(encoding="utf-8-sig", errors="replace"):
+        raise RuntimeError(f"Backend loopback check failed. See {log}.")
 
     version = read_json(ROOT / DESCRIPTOR)["VersionName"]
     out = work / f"ComfyUnreal-{version}-UE5.9-Mac-arm64.zip"

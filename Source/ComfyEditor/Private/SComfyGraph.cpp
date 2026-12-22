@@ -2,6 +2,7 @@
 
 #include "SComfyGraph.h"
 #include "ComfyBrowserProfile.h"
+#include "ComfyPrivacy.h"
 #include "ComfyCoreModule.h"
 #include "ComfyStudioAccount.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -33,6 +34,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
@@ -227,7 +229,7 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 4)
 		[
-			SNew(SHorizontalBox)
+			SNew(SHorizontalBox).Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Collapsed : EVisibility::Visible; })
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 			[
 				SNew(SBox).Visibility_Lambda([Show = InArgs._ShowGraphTools]() { return Show.Get() ? EVisibility::Visible : EVisibility::Collapsed; })
@@ -287,7 +289,13 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 		]
 		+ SVerticalBox::Slot().FillHeight(1.f)
 		[
-			SAssignNew(BrowserHost, SBox)
+			SNew(SOverlay)
+			+ SOverlay::Slot()
+			[SAssignNew(BrowserHost, SBox).Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Hidden : EVisibility::Visible; })]
+			+ SOverlay::Slot().VAlign(VAlign_Center).HAlign(HAlign_Center).Padding(20)
+			[SNew(STextBlock).WrapTextAt(430).Justification(ETextJustify::Center)
+				.Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Visible : EVisibility::Collapsed; })
+				.Text(LOCTEXT("WebShield", "Streamer Mode hides embedded web pages.\nReturn to Run or turn off Streamer Mode to see the page and its account details."))]
 		]
 	];
 }
@@ -758,6 +766,7 @@ FReply SComfyGraph::OnOpenInBrowser()
 
 bool SComfyGraph::HandleCreateWindow(const TWeakPtr<IWebBrowserWindow>& NewWindow, const TWeakPtr<IWebBrowserPopupFeatures>& Features)
 {
+	if (ComfyPrivacy::Enabled()) return false;
 	const TSharedPtr<IWebBrowserWindow> NewWindowPinned = NewWindow.Pin();
 	if (!NewWindowPinned.IsValid())
 	{
@@ -775,6 +784,7 @@ bool SComfyGraph::HandleCreateWindow(const TWeakPtr<IWebBrowserWindow>& NewWindo
 		.SupportsMinimize(false);
 	PopupWindow->SetContent(
 		SNew(SWebBrowser, NewWindowPinned)
+		.Visibility_Lambda([]() { return ComfyPrivacy::Enabled() ? EVisibility::Hidden : EVisibility::Visible; })
 		.ShowControls(false)
 		.ShowAddressBar(false)
 		.OnCreateWindow(this, &SComfyGraph::HandleCreateWindow)

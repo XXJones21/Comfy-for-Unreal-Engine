@@ -6,6 +6,7 @@
 #include "Containers/Ticker.h"
 #include "Widgets/SCompoundWidget.h"
 #include "ComfyTypes.h"
+#include "ComfyConnections.h"
 
 class SComfyGraph;
 class SComfyRunView;
@@ -35,11 +36,15 @@ private:
 		Connecting,
 		Connected,
 		Failed,
+		Invalid,
 		/** Comfy Cloud without a key, waiting for a sign-in. */
 		SignIn,
 	};
 
 	TSharedRef<SWidget> BuildStatusLine();
+	TSharedRef<SWidget> BuildConnections();
+	void UpdateConnection(FName Name, bool bChecking);
+	TMap<FName, TSharedPtr<FComfyConnectionInfo>> ConnectionRows;
 	void RefreshBackends();
 	void CheckActiveBackend();
 	void HandleBackendStatus(const FComfyBackendStatus& Status);

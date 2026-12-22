@@ -59,7 +59,12 @@ class MacAutomationTests(unittest.TestCase):
     required = {"Comfy.Editor.Tatami.Import", "Comfy.Router.Tatami.Requests", "Comfy.Router.Tatami.Outputs",
                 "Comfy.Editor.Home.Account", "Comfy.Job.ProvenanceVersion",
                 "Comfy.Settings.ProjectKey", "Comfy.Editor.Settings.MaskedKey", "Comfy.Editor.Home.RouterTatami",
-                "Comfy.Router.Tatami.Upload", "Comfy.Router.Tatami.DownloadedMap"}
+                "Comfy.Router.Tatami.Upload", "Comfy.Router.Tatami.DownloadedMap",
+                "Comfy.Editor.Privacy.StreamerMode", "Comfy.Editor.Privacy.Connections",
+                "Comfy.Backend.Recovery.Cloud", "Comfy.Router.Credits", "Comfy.Router.MixedOutputs",
+                "Comfy.Editor.Import.Variants", "Comfy.Editor.Replacement.ConflictSafety",
+                "Comfy.Workflow.StarterInputs", "Comfy.Studio.ReopenRun",
+                "Comfy.Job.HistoryFilter", "Comfy.Router.ProfileSelection", "Comfy.Editor.Gallery.MixedOutputs"}
 
     def log(self, names):
         tests = list(names) + [f"Comfy.Fixture.{i}" for i in range(25)]

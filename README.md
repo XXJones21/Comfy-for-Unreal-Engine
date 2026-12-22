@@ -4,7 +4,7 @@ Turn a description or a photo into a material you can drag onto a mesh in Unreal
 
 **Unreal Engine 5.9 · Windows x64 · Apple Silicon**
 
-> **0.3 preview** remembers your Cloud sign-in across editor restarts, adds a masked project key in both settings panels and brings Tatami to Router. The published 0.2.0 downloads predate these features.
+> **0.3 preview** adds persistent Cloud sign-in, a masked project key and Tatami on Router. Before sharing your screen, turn on [Streamer Mode](docs/user/get-started.mdx#share-your-screen). The published 0.2.0 downloads predate these features.
 
 ![Comfy Studio Home with Text to Material, Image to Material and six more starter workflows](docs/screenshots/studio-home-ue59.png)
 
@@ -52,6 +52,12 @@ When the preview appears, set **Repeat** to **2×** to check the seams. Click **
 *This saved 4K result came from Comfy Cloud. Desktop is selected for the next run.*
 
 **Stones look too glossy?** Open the new material instance, enable **RoughnessBias** and try `0.1`. You can [tune the individual maps](docs/user/get-started.mdx#adjust-a-tatami-material-in-unreal) without generating them again.
+
+## Working with a result in 0.3
+
+- **Missing a download?** Open **Jobs** and choose [Resume](docs/user/get-started.mdx#recover-an-interrupted-job) to check the original request. You can also export a credit report from this menu.
+- **Getting a thumbnail instead of a mesh?** [Choose the format](docs/user/get-started.mdx#choose-a-mesh-or-audio-format) you want. Studio prefers GLB and gives each imported variation its own name.
+- **Trying a material on several meshes?** [Review the slots](docs/user/get-started.mdx#replace-a-material-or-mesh) before applying it. Revert skips slots you changed afterward.
 
 ## Explore more
 

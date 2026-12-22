@@ -1,6 +1,13 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfyJob.h"
+#include "ComfyPrivacyFilter.h"
+#include "Misc/Guid.h"
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#else
+#include <cstdio>
+#endif
 #include "ComfyJson.h"
 #include "Backends/ComfyHttp.h"
 #include "ComfyCoreModule.h"
@@ -40,7 +47,7 @@ FString UComfyJob::GetProvenanceJson() const
 	Record->SetObjectField(TEXT("inputs"), UsedInputs ? UsedInputs.ToSharedRef() : MakeShared<FJsonObject>());
 	if (!RecordedSdkVersion.IsEmpty()) Record->SetStringField(TEXT("sdk_version"), RecordedSdkVersion);
 	Record->SetStringField(TEXT("created_at"), CreatedAt.ToIso8601());
-	return ComfyHttp::JsonToString(Record);
+	return ComfyPrivacyFilter::SanitizeJson(ComfyHttp::JsonToString(Record));
 }
 
 void UComfyJob::Cancel()
@@ -48,6 +55,19 @@ void UComfyJob::Cancel()
 	if (IsFinished())
 	{
 		return;
+	}
+	if (RestorePreviousSelection(TEXT("Optional download canceled."))) return;
+	if (bGenerationCompleted && CanDetach())
+	{
+		Interrupt(TEXT("Download stopped. Resume to collect the remaining files."));
+		return;
+	}
+	// The cancel endpoint accepts a request, not a guarantee. Keep the request
+	// identity and budget reservation until the status endpoint confirms it.
+	if (CanDetach())
+	{
+		bCancellationPending = true;
+		SaveRecord();
 	}
 	if (BackendImpl.IsValid())
 	{
@@ -57,8 +77,28 @@ void UComfyJob::Cancel()
 	{
 		CancelHandler();
 	}
+	if (bCancellationPending)
+		Interrupt(TEXT("Cancellation requested. Resume to verify whether the server stopped or completed this job."));
+	else ConfirmCanceled(TEXT("Canceled."));
+}
+
+void UComfyJob::NoteLateCancellation()
+{
+	// A submission may return its request ID after a local cancellation.
+	if (State != EComfyJobState::Canceled || RecoveryScope.IsEmpty() || RemoteId.IsEmpty()) return;
+	bCancellationPending = true;
+	State = EComfyJobState::Interrupted;
+	ErrorMessage = TEXT("Cancellation requested after submission. Resume to check the final outcome.");
+	SaveRecord();
+	OnStateChanged.Broadcast(this);
+}
+
+void UComfyJob::ConfirmCanceled(const FString& Message)
+{
+	if (IsFinished()) return;
+	bCancellationPending = false;
 	FinishedAt = FDateTime::UtcNow();
-	ErrorMessage = TEXT("Canceled.");
+	ErrorMessage = ComfyPrivacyFilter::SafeText(Message);
 	SetState(EComfyJobState::Canceled);
 	OnFailed.Broadcast(this);
 	OnFinishedNative.Broadcast(this);
@@ -93,6 +133,69 @@ FString UComfyJob::GetOutputDirectory() const
 	return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Comfy") / TEXT("Jobs") / JobId);
 }
 
+bool UComfyJob::CanDetach() const
+{
+	return !IsFinished() && !RemoteId.IsEmpty() && !RecoveryScope.IsEmpty();
+}
+
+bool UComfyJob::CanResume() const
+{
+	return (State == EComfyJobState::Interrupted || (State == EComfyJobState::Failed && bTransferFailed))
+		&& !RemoteId.IsEmpty() && !RecoveryScope.IsEmpty();
+}
+
+void UComfyJob::Interrupt(const FString& Message)
+{
+	if (IsFinished() || RestorePreviousSelection(Message)) return;
+	++RecoveryAttempt;
+	ErrorMessage = ComfyPrivacyFilter::SafeText(Message);
+	FinishedAt = FDateTime::UtcNow();
+	SetState(EComfyJobState::Interrupted);
+	OnFailed.Broadcast(this);
+	OnFinishedNative.Broadcast(this);
+}
+
+void UComfyJob::FailTransfer(const FString& Message)
+{
+	if (IsFinished()) return;
+	bCancellationPending = false;
+	bGenerationCompleted = true;
+	bTransferFailed = true;
+	Fail(TEXT("Generation completed. Download failed. ") + Message);
+}
+
+bool UComfyJob::RestorePreviousSelection(const FString& Message)
+{
+	if (!bFetchingVariant) return false;
+	++RecoveryAttempt;
+	bFetchingVariant = false;
+	Outputs = MoveTemp(PreviousOutputs);
+	const FString Previous = StudioInputs.FindRef(TEXT("previous_primary"));
+	StudioInputs.Remove(TEXT("previous_primary"));
+	if (Previous.IsEmpty()) StudioInputs.Remove(TEXT("primary_output"));
+	else StudioInputs.Add(TEXT("primary_output"), Previous);
+	ErrorMessage = ComfyPrivacyFilter::SafeText(Message);
+	FinishedAt = FDateTime::UtcNow();
+	SetState(EComfyJobState::Succeeded);
+	OnFailed.Broadcast(this);
+	OnFinishedNative.Broadcast(this);
+	return true;
+}
+
+bool UComfyJob::CanReuseDownloadedOutput(const FComfyOutputFile& File) const
+{
+	const int64* Expected = DownloadedSizes.Find(File.FileName);
+	return Expected && *Expected > 0 && IFileManager::Get().FileSize(*File.LocalPath) == *Expected;
+}
+
+void UComfyJob::MarkOutputDownloaded(const FComfyOutputFile& File)
+{
+	if (IsFinished() || RecoveryScope.IsEmpty()) return;
+	const int64 Size = IFileManager::Get().FileSize(*File.LocalPath);
+	if (Size > 0) DownloadedSizes.Add(File.FileName, Size);
+	SaveRecord();
+}
+
 void UComfyJob::SetState(EComfyJobState NewState)
 {
 	LastActivitySeconds = FPlatformTime::Seconds();
@@ -101,6 +204,7 @@ void UComfyJob::SetState(EComfyJobState NewState)
 		return;
 	}
 	State = NewState;
+	if (!RecoveryScope.IsEmpty() && !IsFinished() && !RemoteId.IsEmpty()) SaveRecord();
 	UE_LOG(LogComfy, Verbose, TEXT("Job %s (%s): %s"), *JobId, *Title, ComfyTypes::StateToString(State));
 	OnStateChanged.Broadcast(this);
 }
@@ -122,9 +226,11 @@ void UComfyJob::Fail(const FString& Message)
 	{
 		return;
 	}
-	ErrorMessage = Message;
+	if (RestorePreviousSelection(Message)) return;
+	bCancellationPending = false;
+	ErrorMessage = ComfyPrivacyFilter::SafeText(Message);
 	FinishedAt = FDateTime::UtcNow();
-	UE_LOG(LogComfy, Warning, TEXT("Job %s (%s) failed: %s"), *JobId, *Title, *Message);
+	UE_LOG(LogComfy, Warning, TEXT("Job %s (%s) failed: %s"), *JobId, *Title, *ErrorMessage);
 	State = EComfyJobState::Failed;
 	OnStateChanged.Broadcast(this);
 	OnFailed.Broadcast(this);
@@ -138,6 +244,11 @@ void UComfyJob::Complete()
 		return;
 	}
 	FinishedAt = FDateTime::UtcNow();
+	bGenerationCompleted = true;
+	bCancellationPending = false;
+	bFetchingVariant = false;
+	PreviousOutputs.Reset();
+	StudioInputs.Remove(TEXT("previous_primary"));
 	Progress.Fraction = 1.f;
 	Progress.Message = FString::Printf(TEXT("%d output(s)"), Outputs.Num());
 	State = EComfyJobState::Succeeded;
@@ -158,8 +269,14 @@ FString UComfyJob::ToJson() const
 	if (!GraphSha256.IsEmpty() && ComfyJson::Parse(GetProvenanceJson(), Provenance)) Root->SetObjectField(TEXT("provenance"), Provenance);
 	Root->SetStringField(TEXT("title"), Title);
 	Root->SetStringField(TEXT("backend"), Backend.ToString());
+	if (BackendKind == EComfyBackendKind::Router) Credits.Write(Root);
 	Root->SetStringField(TEXT("state"), ComfyTypes::StateToString(State));
 	Root->SetBoolField(TEXT("finished"), IsFinished());
+	Root->SetBoolField(TEXT("can_resume"), CanResume());
+	Root->SetBoolField(TEXT("can_detach"), CanDetach());
+	Root->SetBoolField(TEXT("cancellation_pending"), bCancellationPending);
+	Root->SetBoolField(TEXT("generation_completed"), bGenerationCompleted);
+	Root->SetBoolField(TEXT("transfer_failed"), bTransferFailed);
 	Root->SetNumberField(TEXT("progress"), Progress.Fraction);
 	if (!Progress.Message.IsEmpty())
 	{
@@ -181,6 +298,7 @@ FString UComfyJob::ToJson() const
 		Item->SetStringField(TEXT("node_id"), File.NodeId);
 		if (!File.Role.IsEmpty()) Item->SetStringField(TEXT("role"), File.Role);
 		Item->SetStringField(TEXT("file"), File.LocalPath);
+		Item->SetBoolField(TEXT("downloaded"), IFileManager::Get().FileSize(*File.LocalPath) > 0);
 		Item->SetStringField(TEXT("kind"), StaticEnum<EComfyOutputKind>()->GetNameStringByValue((int64)File.Kind));
 		OutputValues.Add(MakeShared<FJsonValueObject>(Item));
 	}
@@ -189,12 +307,31 @@ FString UComfyJob::ToJson() const
 	FString Out;
 	const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
 	FJsonSerializer::Serialize(Root, Writer);
-	return Out;
+	return ComfyPrivacyFilter::SanitizeJson(Out);
 }
 
 namespace ComfyJobPrivate
 {
 	static const TCHAR* RecordFileName = TEXT("job.json");
+
+	// IFileManager::Move deletes the destination before renaming. Replace within the same
+	// directory instead, so interruption leaves either the previous or the new complete record.
+	static bool WriteCheckpoint(const FString& Path, const FString& Text)
+	{
+		if (Text.IsEmpty()) return false;
+		const FString Pending = Path + TEXT(".pending-") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		bool bSaved = FFileHelper::SaveStringToFile(Text, *Pending, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		if (bSaved)
+		{
+#if PLATFORM_WINDOWS
+			bSaved = ::MoveFileExW(*Pending, *Path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+			bSaved = std::rename(TCHAR_TO_UTF8(*Pending), TCHAR_TO_UTF8(*Path)) == 0;
+#endif
+		}
+		if (!bSaved) IFileManager::Get().Delete(*Pending, false, false, true);
+		return bSaved;
+	}
 
 	template <typename TEnum>
 	static FString EnumName(TEnum Value)
@@ -217,15 +354,22 @@ namespace ComfyJobPrivate
 	}
 }
 
-void UComfyJob::SaveRecord() const
+bool UComfyJob::SaveRecord() const
 {
 	using namespace ComfyJobPrivate;
-	if (!IsFinished())
-	{
-		return;
-	}
+	// A failed optional transfer must not displace a previously successful generation.
+	if (bFetchingVariant) return true;
+	if (!IsFinished() && RecoveryScope.IsEmpty()) return false;
 	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-	Root->SetNumberField(TEXT("version"), 1);
+	Root->SetNumberField(TEXT("version"), 2);
+	Root->SetBoolField(TEXT("cancellation_pending"), bCancellationPending);
+	if (!RecoveryScope.IsEmpty())
+	{
+		Root->SetStringField(TEXT("recovery_scope"), RecoveryScope);
+		Root->SetBoolField(TEXT("browser_job"), bBrowserJob);
+	}
+	Root->SetBoolField(TEXT("generation_completed"), bGenerationCompleted);
+	Root->SetBoolField(TEXT("transfer_failed"), bTransferFailed);
 	Root->SetStringField(TEXT("job_id"), JobId);
 	Root->SetStringField(TEXT("remote_id"), RemoteId);
 	if (!ProjectId.IsEmpty()) Root->SetStringField(TEXT("project_id"), ProjectId);
@@ -235,6 +379,7 @@ void UComfyJob::SaveRecord() const
 	Root->SetStringField(TEXT("title"), Title);
 	Root->SetStringField(TEXT("backend"), Backend.ToString());
 	Root->SetStringField(TEXT("backend_kind"), EnumName(BackendKind));
+	if (BackendKind == EComfyBackendKind::Router) Credits.Write(Root);
 	Root->SetStringField(TEXT("model_id"), ModelId);
 	Root->SetStringField(TEXT("state"), EnumName(State));
 	Root->SetStringField(TEXT("error"), ErrorMessage);
@@ -255,6 +400,22 @@ void UComfyJob::SaveRecord() const
 		WorkflowJson->SetStringField(TEXT("name"), WorkflowName);
 	}
 	Root->SetObjectField(TEXT("workflow"), WorkflowJson);
+	// Save just the output bindings needed to re-identify maps after polling, never the graph.
+	if (!OutputBindings.IsEmpty())
+	{
+		TArray<TSharedPtr<FJsonValue>> Bindings;
+		for (const FComfyWorkflowOutput& Output : OutputBindings)
+		{
+			auto Item = MakeShared<FJsonObject>();
+			Item->SetStringField(TEXT("node_id"), Output.NodeId);
+			Item->SetStringField(TEXT("name"), Output.Name);
+			Item->SetStringField(TEXT("role"), Output.Role);
+			Item->SetStringField(TEXT("kind"), EnumName(Output.Kind));
+			Item->SetStringField(TEXT("import_rule"), EnumName(Output.ImportRule));
+			Bindings.Add(MakeShared<FJsonValueObject>(Item));
+		}
+		Root->SetArrayField(TEXT("bindings"), Bindings);
+	}
 
 	const TSharedRef<FJsonObject> InputsJson = MakeShared<FJsonObject>();
 	for (const TPair<FString, FString>& Pair : Inputs)
@@ -278,6 +439,8 @@ void UComfyJob::SaveRecord() const
 		if (!File.Role.IsEmpty()) Item->SetStringField(TEXT("role"), File.Role);
 		// Relative to the job folder, so the history moves with the project.
 		Item->SetStringField(TEXT("file"), File.FileName);
+		if (const int64* Size = DownloadedSizes.Find(File.FileName))
+			Item->SetStringField(TEXT("downloaded_bytes"), LexToString(*Size));
 		Item->SetStringField(TEXT("kind"), EnumName(File.Kind));
 		Item->SetStringField(TEXT("import_rule"), EnumName(File.ImportRule));
 		OutputValues.Add(MakeShared<FJsonValueObject>(Item));
@@ -289,10 +452,24 @@ void UComfyJob::SaveRecord() const
 	FJsonSerializer::Serialize(Root, Writer);
 	const FString Path = GetOutputDirectory() / RecordFileName;
 	IFileManager::Get().MakeDirectory(*GetOutputDirectory(), true);
-	if (!FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	if (!WriteCheckpoint(Path, ComfyPrivacyFilter::SanitizeJson(Text)))
 	{
 		UE_LOG(LogComfy, Warning, TEXT("Couldn't save the run record %s."), *Path);
+		return false;
 	}
+	// The gallery loads only 200 finished jobs. A tiny marker keeps older pending
+	// requests discoverable without parsing every historical workflow on startup.
+	if (!RecoveryScope.IsEmpty())
+	{
+		const FString Marker = GetOutputDirectory() / TEXT(".comfy-recoverable");
+		if (CanResume() || CanDetach())
+		{
+			if (!FPaths::FileExists(Marker))
+				FFileHelper::SaveStringToFile(TEXT("1"), *Marker, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		}
+		else if (IsFinished()) IFileManager::Get().Delete(*Marker, false, false, true);
+	}
+	return true;
 }
 
 UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
@@ -306,7 +483,13 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 	TSharedPtr<FJsonObject> Root;
 	if (FFileHelper::LoadFileToString(Text, *(Directory / RecordFileName)) && ComfyJson::Parse(Text, Root) && Root.IsValid())
 	{
-		Root->TryGetStringField(TEXT("remote_id"), Job->RemoteId);
+		ComfyBackendShared::ReadId(Root, TEXT("remote_id"), Job->RemoteId);
+		FString Scope;
+		if (Root->TryGetStringField(TEXT("recovery_scope"), Scope) && ComfyJson::IsDigest(Scope))
+			Job->RecoveryScope = Scope;
+		Root->TryGetBoolField(TEXT("browser_job"), Job->bBrowserJob);
+		Root->TryGetBoolField(TEXT("cancellation_pending"), Job->bCancellationPending);
+		Root->TryGetBoolField(TEXT("transfer_failed"), Job->bTransferFailed);
 		Root->TryGetStringField(TEXT("project_id"), Job->ProjectId);
 		Root->TryGetStringField(TEXT("idempotency_key"), Job->IdempotencyKey);
 		const TSharedPtr<FJsonObject>* Record = nullptr;
@@ -321,6 +504,7 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 		}
 		Root->TryGetStringField(TEXT("title"), Job->Title);
 		Root->TryGetStringField(TEXT("model_id"), Job->ModelId);
+		Job->Credits.Read(Root);
 		Root->TryGetStringField(TEXT("error"), Job->ErrorMessage);
 		FString Value;
 		if (Root->TryGetStringField(TEXT("backend"), Value))
@@ -331,7 +515,10 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 		{
 			Job->BackendKind = EnumValue(Value, EComfyBackendKind::Local);
 		}
-		Job->State = Root->TryGetStringField(TEXT("state"), Value) ? EnumValue(Value, EComfyJobState::Succeeded) : EComfyJobState::Succeeded;
+		const auto Unknown = Job->RecoveryScope.IsEmpty() ? EComfyJobState::Succeeded : EComfyJobState::Interrupted;
+		Job->State = Root->TryGetStringField(TEXT("state"), Value) ? EnumValue(Value, Unknown) : Unknown;
+		Job->bGenerationCompleted = Job->Succeeded() || Job->State == EComfyJobState::Downloading;
+		Root->TryGetBoolField(TEXT("generation_completed"), Job->bGenerationCompleted);
 		if (Root->TryGetStringField(TEXT("created_at"), Value))
 		{
 			FDateTime::ParseIso8601(*Value, Job->CreatedAt);
@@ -363,6 +550,21 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 				if (Pair.Value && Pair.Value->Type == EJson::String) Job->StudioInputs.Add(FString(Pair.Key), Pair.Value->AsString());
 			}
 		}
+		const TArray<TSharedPtr<FJsonValue>>* Bindings = nullptr;
+		if (Root->TryGetArrayField(TEXT("bindings"), Bindings))
+		{
+			for (const auto& Item : *Bindings)
+			{
+				if (!Item || Item->Type != EJson::Object) continue;
+				const auto Object = Item->AsObject();
+				auto& Output = Job->OutputBindings.AddDefaulted_GetRef();
+				Object->TryGetStringField(TEXT("node_id"), Output.NodeId);
+				Object->TryGetStringField(TEXT("name"), Output.Name);
+				Object->TryGetStringField(TEXT("role"), Output.Role);
+				if (Object->TryGetStringField(TEXT("kind"), Value)) Output.Kind = EnumValue(Value, EComfyOutputKind::File);
+				if (Object->TryGetStringField(TEXT("import_rule"), Value)) Output.ImportRule = EnumValue(Value, EComfyImportRule::Auto);
+			}
+		}
 		const TArray<TSharedPtr<FJsonValue>>* OutputValues = nullptr;
 		if (Root->TryGetArrayField(TEXT("outputs"), OutputValues))
 		{
@@ -386,18 +588,24 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 				File.Kind = Object->TryGetStringField(TEXT("kind"), Value) ? EnumValue(Value, EComfyOutputKind::File) : ComfyTypes::KindFromFileName(File.FileName);
 				File.ImportRule = Object->TryGetStringField(TEXT("import_rule"), Value) ? EnumValue(Value, EComfyImportRule::Auto) : EComfyImportRule::Auto;
 				File.LocalPath = Directory / File.FileName;
+				int64 Size = 0;
+				if (Object->TryGetStringField(TEXT("downloaded_bytes"), Value) && LexTryParseString(Size, *Value) && Size > 0)
+					Job->DownloadedSizes.Add(File.FileName, Size);
 			}
 		}
 	}
 	else
 	{
 		// A run from before records were kept: its outputs are all there is.
+		// A damaged modern checkpoint must not turn partial downloads into a successful run.
+		if (FPaths::FileExists(Directory / RecordFileName)) return nullptr;
 		TArray<FString> Files;
 		IFileManager::Get().FindFiles(Files, *(Directory / TEXT("*")), true, false);
 		Files.Sort();
 		for (const FString& FileName : Files)
 		{
-			if (FileName == RecordFileName || FileName == TEXT("result.json") || IsDerivedFile(FileName))
+			if (FileName == RecordFileName || FileName == TEXT(".comfy-recoverable") || FileName.StartsWith(TEXT("job.json.pending-"))
+				|| FileName == TEXT("result.json") || IsDerivedFile(FileName))
 			{
 				continue;
 			}
@@ -437,8 +645,10 @@ UComfyJob* UComfyJob::LoadRecord(UObject* Outer, const FString& Directory)
 	}
 	if (!Job->IsFinished())
 	{
-		// Recorded mid-run by an older build, or the editor closed first: it isn't coming back.
-		Job->State = EComfyJobState::Canceled;
+		Job->State = EComfyJobState::Interrupted;
+		Job->ErrorMessage = Job->CanResume()
+			? TEXT("Tracking interrupted. Resume to check this request and collect missing files.")
+			: TEXT("No recoverable request ID. Check the original backend before submitting again.");
 	}
 	return Job;
 }

@@ -1,6 +1,7 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "SComfyRunView.h"
+#include "ComfyPrivacy.h"
 #include "ComfyTextureState.h"
 #include "ComfyEditorStyle.h"
 #include "ComfyJob.h"
@@ -320,7 +321,9 @@ TSharedRef<SWidget> SComfyRunView::WorkflowCover(UComfyWorkflow* Workflow)
 	[
 		SNew(SButton).ButtonStyle(&Theme(),"Comfy.Home.Cover").ContentPadding(2)
 		.HAlign(HAlign_Fill).VAlign(VAlign_Fill)
-		.ToolTipText(Workflow->Description.IsEmpty() ? Name : FText::Format(LOCTEXT("Description","{0}\n{1}"),Name,Workflow->Description))
+		.ToolTipText_Lambda([Name, Description = Workflow->Description]() {
+			return ComfyPrivacy::Enabled() || Description.IsEmpty() ? Name : FText::Format(LOCTEXT("Description","{0}\n{1}"),Name,Description);
+		})
 		.OnClicked_Lambda([this,Weak]()
 		{
 			if (Weak.IsValid())
@@ -338,9 +341,12 @@ TSharedRef<SWidget> SComfyRunView::WorkflowCover(UComfyWorkflow* Workflow)
 TSharedRef<SWidget> SComfyRunView::RunShortcut(UComfyJob* Job)
 {
 	const TWeakObjectPtr<UComfyJob> Weak = Job;
+	const auto Title = [Weak]() {
+		return !Weak.IsValid() || ComfyPrivacy::Enabled() ? LOCTEXT("PrivateRun", "Project run") : FText::FromString(Weak->Title);
+	};
 	return SNew(SButton).ButtonStyle(&Theme(),"Comfy.Home.Tile").ContentPadding(12)
 		.HAlign(HAlign_Fill)
-		.ToolTipText(FText::FromString(Job->Title))
+		.ToolTipText_Lambda(Title)
 		.OnClicked_Lambda([this,Weak](){ OpenRun(Weak.Get()); return FReply::Handled(); })
 		[
 			SNew(SHorizontalBox)
@@ -362,7 +368,7 @@ TSharedRef<SWidget> SComfyRunView::RunShortcut(UComfyJob* Job)
 			[
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight()
-				[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Title").OverflowPolicy(ETextOverflowPolicy::Ellipsis).Text(FText::FromString(Job->Title))]
+				[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Title").OverflowPolicy(ETextOverflowPolicy::Ellipsis).Text_Lambda(Title)]
 				+ SVerticalBox::Slot().AutoHeight().Padding(0,5,0,0)
 				[
 					SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Muted").OverflowPolicy(ETextOverflowPolicy::Ellipsis)
@@ -370,7 +376,7 @@ TSharedRef<SWidget> SComfyRunView::RunShortcut(UComfyJob* Job)
 					{
 						const UComfyJob* Current = Weak.Get();
 						if (!Current) return FText::GetEmpty();
-						return FText::Format(LOCTEXT("RunMeta","{0}  /  {1}"), FText::FromName(Current->Backend),
+						return FText::Format(LOCTEXT("RunMeta","{0}  /  {1}"), ComfyPrivacy::Backend(Current->Backend),
 							Current->Succeeded() ? FText::AsDateTime(Current->CreatedAt, EDateTimeStyle::Short, EDateTimeStyle::Short)
 							: FText::FromString(Current->GetStateText()));
 					})
@@ -418,7 +424,7 @@ namespace ComfyHome
 		for (const FString& Path : Paths)
 		{
 			Files->AddSlot().Padding(2,4)
-			[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text").Text(FText::FromString(Path)).ToolTipText(FText::FromString(Path)).OverflowPolicy(ETextOverflowPolicy::Ellipsis)];
+			[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text").Text(ComfyPrivacy::ModelFile(Path)).ToolTipText(ComfyPrivacy::ModelFile(Path)).OverflowPolicy(ETextOverflowPolicy::Ellipsis)];
 		}
 		return SNew(SBox).WidthOverride(464)
 		[

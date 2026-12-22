@@ -1,25 +1,65 @@
 # Mac session handoff · Comfy for Unreal 0.3.0 preview
 
-Open the cloned repository as your Codex workspace on the MacBook. Paste this into a new session.
+Open the repository as your Codex workspace on the MacBook. Paste this into a new session.
 
-> Read `docs/MAC_SESSION.md` and `docs/MACOS.md`. Verify that this checkout has the 0.3.0 preview changes. Build and test the Apple Silicon ZIP for UE 5.9 in the disposable project. Check Keychain and browser persistence across editor restarts. Fix reproducible issues, rerun the checks and keep a local task log. Leave the showcase level alone. Ask before live tests, signing or publishing.
+> Fetch `feat/0.3-cloud-router` from the Comfy for Unreal GitHub repository. Preserve local work and use a clean checkout. Read `docs/MAC_SESSION.md` and `docs/MACOS.md` on that branch. Record the commit, build and test the Apple Silicon ZIP for UE 5.9 in the disposable project, then verify Keychain and browser persistence across editor restarts. Fix reproducible issues, rerun the checks and keep a local task log. Leave the showcase level alone. Report the signing checklist and any gaps. Ask before live tests, signing or publishing.
 
 ## Where the last session stopped
 
 - [v0.2.0](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0) is the released baseline with signed Mac assets.
-- **0.3.0 has not been verified on Mac.** At handoff, `feat/0.3-cloud-router` is local to the Windows checkout. A fresh clone alone will miss these changes. Use the complete preview source once transferred or pushed. A patch limited to tracked changes omits new source files.
-- The changes to verify are Cloud login persistence, a masked per-project API key in macOS Keychain and both Tatami modes on Comfy Router.
+- **0.3.0 needs native Mac verification.** Use the latest commit of [the preview branch](https://github.com/XXJones21/Comfy-for-Unreal-Engine/tree/feat/0.3-cloud-router). Check Cloud login, masked Keychain storage, Router Tatami, privacy, job recovery, credit reporting, workflow replay and safe replacement.
 
-## Start in the existing clone
+## Get the preview branch
 
-Run from the folder containing `ComfyUnreal.uplugin`. Preserve local changes. Confirm the descriptor shows `0.3.0` and the new sources are present before building.
+For a fresh checkout, use a new directory.
+
+```sh
+git clone --branch feat/0.3-cloud-router https://github.com/XXJones21/Comfy-for-Unreal-Engine.git ComfyUnreal-0.3
+cd ComfyUnreal-0.3
+```
+
+For an existing clone, confirm `origin` points to `XXJones21/Comfy-for-Unreal-Engine`. Run this from the repository root. The block stops before switching if there are local edits or if the local preview branch has commits outside the fetched history.
+
+```sh
+(
+  set -e
+  branch=feat/0.3-cloud-router
+  changes=$(git status --porcelain)
+  if [ -n "$changes" ]; then
+    git status -sb
+    echo "Local changes found. Use a fresh checkout."
+    exit 1
+  fi
+  git fetch origin "$branch"
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    git merge-base --is-ancestor "$branch" FETCH_HEAD || {
+      echo "The local preview has separate commits. Use a fresh checkout."
+      exit 1
+    }
+    git switch "$branch"
+  else
+    git switch --no-track -c "$branch" FETCH_HEAD
+  fi
+  git pull --ff-only origin "$branch"
+  test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)"
+  git status -sb
+)
+```
+
+If the block stops, resolve the issue or use a separate clean clone. Preserve any local work. If GitHub cannot find the branch, confirm the push and repository access before continuing.
+
+## Check the build environment
+
+Confirm the branch, record the full commit and check that the descriptor shows `0.3.0`. Run the checks from the directory containing `ComfyUnreal.uplugin`.
 
 ```sh
 git status -sb
-git log -1 --oneline
+git rev-parse HEAD
 grep VersionName ComfyUnreal.uplugin
 ls Source/ComfyCore/Private/Mac/ComfyCredentialVaultMac.mm \
    Source/ComfyCore/Private/ComfyTatamiRouter.cpp \
+   Source/ComfyEditor/Private/ComfyReplacement.cpp \
+   Source/ComfyEditor/Private/SComfyJobs.cpp \
    Source/ComfyEditor/Private/Tests/ComfyBrowserProfileTest.cpp
 uname -m
 sw_vers -productVersion
@@ -44,15 +84,17 @@ Keep the printed `~/ComfyUnrealBuilds/UE59-…` path. Each invocation creates a 
 | Stage | Evidence to collect |
 | --- | --- |
 | Compile and package | The extracted ZIP contains ARM64 libraries for `ComfyCore`, `ComfyBlueprint`, `ComfyEditor` and `ComfyAgent`. The bundled resources match the checkout. |
-| Editor tests | `automation.log` shows the full suite passed, including `Comfy.Editor.Tatami.Import` with rendering enabled. Confirm the editor used Metal. |
+| Editor tests | `automation.log` shows the full suite passed, including the [required tests](../tools/build_mac.py) for Tatami, credentials, privacy, recovery, credits, output selection, replay and replacement. Confirm the editor used Metal for `Comfy.Editor.Tatami.Import`. |
 | Canvas adapter | `canvas.log` reports eight workflows. The Python check runs separately with rendering disabled. It doesn't open the Canvas UI. |
+| Backend simulation | `loopback.log` ends with `Loopback backend checks passed.` The local servers check credit limits and missing-file retries without a paid run. |
 | Local package | In the printed run directory, run `shasum -a 256 -c ComfyUnreal-0.3.0-UE5.9-Mac-arm64.zip.sha256`. A leftover `candidate.zip` is unverified. |
-| Browser storage | Run the [two-launch CEF probe](MACOS.md#test-browser-storage-across-restarts) on the extracted build. Both Write and Read must pass. |
-| Interactive checks | Follow the [pre-sign checklist](MACOS.md#check-the-editor-by-hand) for Keychain, legacy migration, Retina layout and integrations. Record live Cloud and Router results separately from offline tests. |
+| Restart tests | Run the [two-launch browser and Keychain probe](MACOS.md#test-browser-storage-across-restarts) on the extracted build. Require four successful results, one Write and one Read for each test. |
+| Interactive checks | Follow the [pre-sign checklist](MACOS.md#check-the-editor-by-hand). Record live Cloud and Router results separately from offline tests. |
+| Signing decision | Match the commit and local ZIP checksum to the tested artifact. Review the [signing gates](MACOS.md#before-signing) and flag anything still pending. |
 
 ## If something breaks
 
-Inspect the first actionable diagnostic in `build.log`, `automation.log` or `canvas.log`. For failures before Unreal opens a log, check `editor-console.log` or `canvas-console.log`. Review the generated project under `Probe/`, then fix the source checkout and rebuild. Changes made only to the extracted plugin disappear on the next run.
+Inspect the first actionable diagnostic in `build.log`, `automation.log`, `canvas.log` or `loopback.log`. For failures before Unreal opens a log, check `editor-console.log` or `canvas-console.log`. Review the generated project under `Probe/`, then fix the source checkout and rebuild. Changes made only to the extracted plugin disappear on the next run.
 
 - **Missing packaged files** — compare [the packaging rules](../Config/FilterPlugin.ini) and the helper's staging list.
 - **Studio or Desktop** — inspect [the browser bridge](../Source/ComfyEditor/Private/SComfyGraph.cpp) and [Mac Desktop discovery](../Source/ComfyCore/Private/ComfyLocalDetect.cpp).

@@ -2,7 +2,7 @@
 
 For the released plugin, download the signed Apple Silicon build from [v0.2.0](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0).
 
-This guide covers the **0.3.0 preview for the UE 5.9 Mac editor**. Mac verification is pending. At handoff the branch `feat/0.3-cloud-router` is local to Windows. Follow the [Mac session handoff](MAC_SESSION.md) to check that you have the complete preview source. The automated checks use a disposable project and need no Comfy credentials, showcase level or model weights.
+This guide covers the **0.3.0 preview for the UE 5.9 Mac editor**. Mac verification is pending. [Fetch the preview branch](MAC_SESSION.md#get-the-preview-branch) from GitHub and record the commit on `feat/0.3-cloud-router` before building. The automated checks use a disposable project and need no Comfy credentials, showcase level or model weights.
 
 ## While Unreal downloads
 
@@ -33,14 +33,15 @@ Each run gets a new folder under `~/ComfyUnrealBuilds/`. The script prints its p
 
 1. Unreal Automation Tool builds the four editor modules for ARM64. It skips game targets.
 2. The script extracts a candidate ZIP into a fresh project, checks each module's architecture and compares the bundled workflows, Python adapter, resources and test fixtures to the source.
-3. It runs the Comfy suite with rendering enabled. Tatami import, Router Tatami requests and outputs, account state and job provenance must pass. A separate Python check verifies that the Canvas adapter sees all eight workflows. No generation is requested.
-4. After both checks pass, it prints the path to `ComfyUnreal-0.3.0-UE5.9-Mac-arm64.zip` and writes a SHA-256 file beside it.
+3. It runs the Comfy suite with rendering enabled. The [required tests](../tools/build_mac.py) cover account state, privacy, masked keys, Router Tatami, credits, interrupted jobs, mixed outputs, workflow inputs, import history and replacement conflicts. A separate Python check verifies that the Canvas adapter sees all eight workflows. No generation is requested.
+4. It runs the backend harness with dummy keys and two temporary loopback servers. This checks quotes, simulated interrupted downloads and recovery without connecting to paid services.
+5. After all checks pass, it prints the path to `ComfyUnreal-0.3.0-UE5.9-Mac-arm64.zip` and writes a SHA-256 file beside it.
 
-If a step fails, check the printed folder for `build.log`, `automation.log`, `canvas.log` or the corresponding console log. Share the first error and your macOS, Xcode and UE versions. Redact personal paths and credentials. Leave `candidate.zip` alone if a test failed.
+If a step fails, check the printed folder for `build.log`, `automation.log`, `canvas.log`, `loopback.log` or the corresponding console log. Share the first error and your macOS, Xcode and UE versions. Redact personal paths and credentials. Leave `candidate.zip` alone if a test failed.
 
 ## Test browser storage across restarts
 
-Run this extra check before signing. Replace `UE59-REPLACE` with the printed build folder name. Close the probe editor first. The loop starts two rendered editor processes in sequence on the **same project**. Leave Metal enabled.
+Run this extra check before signing. Replace `UE59-REPLACE` with the printed build folder name. For a custom installation set `UE_ROOT` to the UE 5.9 folder containing `Engine`. Close the probe editor first. The loop starts two rendered editor processes in sequence on the **same project**. Leave Metal enabled.
 
 ```sh
 (
@@ -52,6 +53,7 @@ Run this extra check before signing. Replace `UE59-REPLACE` with the printed bui
   for phase in Write Read; do
     log="$run/browser-$phase.log"
     "$editor" "$run/Probe/ComfyProbe.uproject" -unattended -NoLiveCoding -NoSound -NoSplash -nop4 \
+      "-ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False" \
       "-ComfyBrowserProbe=$phase" "-ComfyVaultProbe=$probe" \
       "-ExecCmds=Automation RunTests Comfy.Editor.BrowserProfile+Comfy.Settings.VaultRestart" \
       "-TestExit=Automation Test Queue Empty" "-abslog=$log"
@@ -80,6 +82,8 @@ Before signing, open the printed `Probe/ComfyProbe.uproject` in UE 5.9. The extr
 - Confirm the editor loads without a missing-module or rebuild prompt. Open **Comfy** in the toolbar. Check the two Tatami cards, the six other templates and the layout at your usual Retina scaling.
 - If Comfy Desktop is running locally, check discovery. Open **Graph**, then try **Send to Unreal**.
 - If you have Unreal Canvas installed, allow the extension and check **Run Comfy Workflow → Refresh workflows and pins**. The automated adapter check doesn't exercise the Canvas web interface.
+- Open **Connections** and check that each backend shows its own state and credential source. Turn on **Streamer Mode** and inspect the account panel, Graph, run history, tooltips and Jobs. Account details, workspace names, paths and history prompts should stay hidden. **Live prompts and previews remain visible.** Restart the editor, check the setting persisted, then turn it off before signing in.
+- Open **Jobs** and export both CSV and JSON. Check `Probe/Saved/Comfy/Reports`. A missing price or charge should stay unknown. Confirm the exports contain no prompt text, credentials or signed download URLs.
 
 ### Project keys in macOS Keychain
 
@@ -88,14 +92,27 @@ Before signing, open the printed `Probe/ComfyProbe.uproject` in UE 5.9. The extr
 3. In the original project, choose **Remove**. Verify the item disappears from Keychain and stays removed after restarting.
 4. With the editor closed, add `ApiKey=test-only-legacy` under `[/Script/ComfyCore.ComfyUserSettings]` in the scratch project's generated `Saved/Config/MacEditor/EditorPerProjectUserSettings.ini`. Reopen the project. Verify the saved status and Keychain entry, confirm the old INI value was removed and restart once more. Remove the fixture key. Never use a real key in this file.
 
+### Check a saved result in the disposable project
+
+Use available test runs or a result from an approved live check. Skip unavailable fixtures and mark them pending.
+
+1. Reopen a run with a fixed seed. Check restored values, then choose **New variation** on a workflow that supports it. Only the eligible seed values should change. No job should start until you press **Run**.
+2. For a run with multiple mesh or audio formats, use **Primary output** to switch deliverables. Check that **Show in Content Browser** finds the imported variant after restart and doesn't create duplicates.
+3. In a scratch level, select two actors and choose **Replace on selection**. Review the component and slot names, apply to one target and check **Undo**. Apply again, edit the same slot by hand and choose **Revert**. Your later edit should survive. Try the same with a mesh if available.
+
 ### Live checks with approval
 
 - For **Cloud**, have the tester [sign in](#sign-in-on-mac) and select a workspace. Quit Unreal fully and reopen the same project. Check the signed-in account and workspace without another login. Log out in Studio, restart again and confirm it stays signed out.
-- For **Router**, get approval for the account, image upload and credit spend first. Choose **Comfy Router** and run **Text to Material** and **Image to Material** once each using approved inputs. Check the preview and imported material for base color, normal, roughness, ambient occlusion and height. Text mode should also return its source texture. Verify the material instance controls and history after restart.
+- For **Router**, get approval for the account, image upload and credit spend first. Choose **Comfy Router** and verify the billing source and quote or unknown-price warning. Run **Text to Material** and **Image to Material** once each using approved inputs. Check the preview and imported material for base color, normal, roughness, ambient occlusion and height. Text mode should also return its source texture. Verify the material instance controls and history after restart.
+- If an approved job offers **Detach**, try **Jobs → Detach**, restart and use **Resume** with the same backend and account. Verify one remote request, recovery of missing files and a single entry in the credit report. A detached job can continue to incur charges. The offline recovery test covers this flow with simulated Cloud responses.
 
 Record skipped checks as pending. Keep credentials, browser storage and temporary output links out of logs and screenshots.
 
-This build is for **local testing**. The script doesn't sign with a Developer ID, notarize, publish or change your other projects. For public distribution, [sign and notarize the plug-in](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) and repeat the clean-install test on the downloaded archive.
+## Before signing
+
+The build script produces a **local test ZIP**. Record the source commit, Xcode and UE versions, Metal test results, Canvas result, all four browser and Keychain results, manual checks and any pending live checks. Resolve failures and review outstanding checks with the release owner. If the source changes, rebuild and repeat verification.
+
+From the printed build directory, run `shasum -a 256 -c ComfyUnreal-0.3.0-UE5.9-Mac-arm64.zip.sha256`. Match the digest with the tested artifact recorded in the task log. Keep the original ZIP intact. [Sign and notarize](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) only after release approval, then repeat the clean-install test on the distributed archive.
 
 ## Sign and notarize a tested ZIP
 

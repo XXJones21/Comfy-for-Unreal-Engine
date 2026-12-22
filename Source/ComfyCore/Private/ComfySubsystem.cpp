@@ -2,7 +2,9 @@
 
 #include "ComfySubsystem.h"
 #include "ComfyInterface.h"
+#include "ComfyPrivacyFilter.h"
 #include "ComfyRouterModel.h"
+#include "ComfyOutputs.h"
 #include "ComfyTatamiRouter.h"
 #include "ComfyTatamiMap.h"
 #include "Async/Async.h"
@@ -93,6 +95,11 @@ namespace ComfyProfile
 	}
 }
 
+bool UComfySubsystem::CanUseCloudPage(const FComfyBackendProfile& Profile) const
+{
+	return ComfyProfile::CanUsePage(Profile);
+}
+
 UComfySubsystem* UComfySubsystem::Get()
 {
 	return GEngine ? GEngine->GetEngineSubsystem<UComfySubsystem>() : nullptr;
@@ -106,20 +113,18 @@ void UComfySubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UComfySubsystem::LoadJobHistory()
 {
-	// The newest runs only: enough to browse, without loading a long project's whole history.
+	// Keep all actionable requests even when they predate the recent history window.
 	static constexpr int32 MaxHistory = 200;
 	const FString JobsDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Comfy") / TEXT("Jobs"));
 	TArray<FString> Folders;
 	IFileManager::Get().FindFiles(Folders, *(JobsDir / TEXT("*")), false, true);
 	// Job ids start with their start time, so names sort by age.
 	Folders.Sort();
-	if (Folders.Num() > MaxHistory)
-	{
-		Folders.RemoveAt(0, Folders.Num() - MaxHistory);
-	}
 	TArray<TObjectPtr<UComfyJob>> History;
-	for (const FString& Folder : Folders)
+	for (int32 Index = 0; Index < Folders.Num(); ++Index)
 	{
+		const FString& Folder = Folders[Index];
+		if (Index < Folders.Num() - MaxHistory && !FPaths::FileExists(JobsDir / Folder / TEXT(".comfy-recoverable"))) continue;
 		if (UComfyJob* Job = UComfyJob::LoadRecord(this, JobsDir / Folder))
 		{
 			History.Add(Job);
@@ -132,11 +137,19 @@ void UComfySubsystem::LoadJobHistory()
 
 void UComfySubsystem::Deinitialize()
 {
-	for (UComfyJob* Job : Jobs)
+	for (UComfyJob* Job : GetJobs())
 	{
 		if (Job && !Job->IsFinished())
 		{
-			Job->Cancel();
+			// Never send a remote cancellation as a side effect of closing the editor.
+			// A POST may still be awaiting acknowledgement. Keep its idempotency key.
+			if (!Job->RecoveryScope.IsEmpty())
+			{
+				Job->Interrupt(Job->RemoteId.IsEmpty()
+					? TEXT("Submission unconfirmed. Check the original backend before submitting again.")
+					: TEXT("Tracking stopped when Unreal closed. Resume to collect this request."));
+			}
+			else Job->Cancel();
 		}
 	}
 	BackendInstances.Reset();
@@ -228,7 +241,9 @@ FName UComfySubsystem::GetActiveBackend() const
 		return SessionActiveBackend;
 	}
 	const UComfyUserSettings* User = GetDefault<UComfyUserSettings>();
-	if (!User->ActiveBackend.IsNone() && GetDefault<UComfySettings>()->FindBackend(User->ActiveBackend))
+	// Keep a duplicate name unresolved instead of falling through to another payer.
+	if (!User->ActiveBackend.IsNone() && GetDefault<UComfySettings>()->Backends.ContainsByPredicate(
+		[User](const FComfyBackendProfile& Profile) { return Profile.Name == User->ActiveBackend; }))
 	{
 		return User->ActiveBackend;
 	}
@@ -511,12 +526,14 @@ void UComfySubsystem::SetCloudAccount(const FComfyCloudAccount& Account)
 	OnCloudAccountChanged.Broadcast(CloudAccount);
 	if (bSignInChanged)
 	{
-		// Signing in or out changes what a key-less Cloud backend can do: check it again, which also reads its models.
+		// Only refresh the selected browser-backed profile. Changing accounts must
+		// not contact unrelated profiles or reuse another user's catalog.
 		for (const FComfyBackendProfile& Profile : GetDefault<UComfySettings>()->Backends)
 		{
-			if (Profile.Kind == EComfyBackendKind::Cloud && (ResolveApiKey(Profile).IsEmpty() || IsApiKeyRefused(Profile)))
+			if (ComfyProfile::CanUsePage(Profile) && (ResolveApiKey(Profile).IsEmpty() || IsApiKeyRefused(Profile)))
 			{
-				ProbeBackend(Profile.Name, FComfyBackendStatusDelegate());
+				if (Profile.Name == GetActiveBackend()) ProbeBackend(Profile.Name, FComfyBackendStatusDelegate());
+				else Statuses.Remove(Profile.Name);
 			}
 		}
 	}
@@ -725,7 +742,7 @@ UComfyJob* UComfySubsystem::FindJob(const FString& JobId) const
 
 void UComfySubsystem::ClearFinishedJobs()
 {
-	Jobs.RemoveAll([](const TObjectPtr<UComfyJob>& Job) { return !Job || Job->IsFinished(); });
+	Jobs.RemoveAll([](const TObjectPtr<UComfyJob>& Job) { return !Job || (Job->IsFinished() && !Job->CanResume()); });
 }
 
 UComfyJob* UComfySubsystem::NewJob(FName Backend, const FString& Title)
@@ -735,6 +752,14 @@ UComfyJob* UComfySubsystem::NewJob(FName Backend, const FString& Title)
 	Job->Backend = Backend;
 	Job->Title = Title;
 	Job->CreatedAt = FDateTime::UtcNow();
+	ObserveJob(Job);
+	Jobs.Add(Job);
+	OnJobAdded.Broadcast(Job);
+	return Job;
+}
+
+void UComfySubsystem::ObserveJob(UComfyJob* Job)
+{
 	// Cloud runs spend free runs or credits, so the account shown in Comfy Studio is read again.
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
 	Job->OnFinishedNative.AddLambda([WeakThis](UComfyJob* Finished)
@@ -749,9 +774,6 @@ UComfyJob* UComfySubsystem::NewJob(FName Backend, const FString& Title)
 			WeakThis->RefreshCloudAccount();
 		}
 	});
-	Jobs.Add(Job);
-	OnJobAdded.Broadcast(Job);
-	return Job;
 }
 
 UComfyJob* UComfySubsystem::RunWorkflowJson(const FString& ApiGraphJson, const TMap<FString, FString>& Inputs, FName Backend)
@@ -884,6 +906,9 @@ UComfyJob* UComfySubsystem::RunWorkflowChecked(UComfyWorkflow* Workflow, const T
 	{
 		if (Input.Type == EComfyInputType::Seed && !Input.bLinked)
 		{
+			const FString Given = Inputs.FindRef(Input.Name).TrimStartAndEnd();
+			const bool bRandom = Given.IsEmpty() || Given == TEXT("-1") || Given == TEXT("random");
+			Job->StudioInputs.Add(TEXT("seed_mode_") + Input.Name, bRandom ? TEXT("Random") : TEXT("Fixed"));
 			const auto Seed = Job->UsedInputs->TryGetField(Input.Name);
 			if (Seed && Seed->Type == EJson::Number) Job->Inputs.Add(Input.Name, Seed->AsString());
 		}
@@ -918,6 +943,12 @@ void UComfySubsystem::StartJob(UComfyJob* Job, const FComfyBackendProfile& Profi
 {
 	TSharedPtr<IComfyBackend> BackendImpl = GetOrCreateBackend(Profile);
 	Job->BackendImpl = BackendImpl;
+	if (Profile.Kind == EComfyBackendKind::Cloud || Profile.Kind == EComfyBackendKind::Deployment)
+	{
+		Job->bBrowserJob = !BackendImpl->HasApiKey() && ComfyProfile::CanUsePage(Profile) && PageChannel.IsValid();
+		Job->RecoveryScope = RecoveryScopeFor(Job, Profile, ResolveApiKey(Profile));
+		Job->OutputBindings = Job->Workflow->Outputs;
+	}
 
 	if (!Job->bAllowCreditSpend)
 	{
@@ -1026,6 +1057,20 @@ void UComfySubsystem::SubmitGraph(UComfyJob* Job, TSharedPtr<IComfyBackend> Back
 			Job->StudioInputs.Add(TEXT("uploaded_image"), (*Ref)->AsString());
 	}
 	Job->SetState(EComfyJobState::Queued);
+	if (!Job->RecoveryScope.IsEmpty())
+	{
+		const auto& Profile = Backend->GetProfile();
+		if (Job->RecoveryScope != RecoveryScopeFor(Job, Profile, ResolveApiKey(Profile)))
+		{
+			Job->Fail(TEXT("Comfy credentials or workspace changed before submission. Check the profile and run again."));
+			return;
+		}
+		if (Job->bBrowserJob && !Job->SaveRecord())
+		{
+			Job->Fail(TEXT("Cannot checkpoint the Cloud job. Check the project's Saved folder. Nothing was submitted."));
+			return;
+		}
+	}
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
 	Backend->Submit(Job, Graph.ToSharedRef(), [WeakJob, WeakThis, Backend](bool bOk, const FString& SubmitError)
@@ -1038,10 +1083,12 @@ void UComfySubsystem::SubmitGraph(UComfyJob* Job, TSharedPtr<IComfyBackend> Back
 		}
 		if (!bOk)
 		{
-			Job->Fail(SubmitError);
+			if (Job->CanDetach()) Job->Interrupt(SubmitError);
+			else Job->Fail(SubmitError);
 			return;
 		}
 		UE_LOG(LogComfy, Log, TEXT("Job %s submitted to %s as %s"), *Job->JobId, *Job->Backend.ToString(), *Job->RemoteId);
+		if (Job->CanDetach()) Job->SaveRecord();
 		This->PollJob(Job, Backend, FPlatformTime::Seconds());
 	});
 }
@@ -1052,9 +1099,19 @@ void UComfySubsystem::PollJob(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend,
 	{
 		return;
 	}
+	if (Job->bBrowserJob && Job->CanDetach() && Job->RecoveryScope != RecoveryScopeFor(Job, Backend->GetProfile(), {}))
+	{
+		Job->Interrupt(TEXT("The active Cloud account changed. Return to the original workspace to resume."));
+		return;
+	}
 	const UComfySettings* Settings = GetDefault<UComfySettings>();
 	if (FPlatformTime::Seconds() - StartSeconds > Settings->JobTimeoutMinutes * 60.0)
 	{
+		if (Job->CanDetach())
+		{
+			Job->Interrupt(TEXT("Tracking timed out. Resume to check the original request."));
+			return;
+		}
 		Backend->CancelJob(Job);
 		Job->Fail(FString::Printf(TEXT("Timed out after %d minutes. Raise the limit in Project Settings > Plugins > Comfy."), Settings->JobTimeoutMinutes));
 		return;
@@ -1062,20 +1119,21 @@ void UComfySubsystem::PollJob(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend,
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
 	const float Base = Settings->PollIntervalSeconds;
-	Backend->Poll(Job, [WeakJob, WeakThis, Backend, StartSeconds, Base](EComfyPollResult Result, const FString& Error, float NextPoll)
+	const uint32 Attempt = Job->RecoveryAttempt;
+	Backend->Poll(Job, [WeakJob, WeakThis, Backend, StartSeconds, Base, Attempt](EComfyPollResult Result, const FString& Error, float NextPoll)
 	{
 		UComfyJob* Job = WeakJob.Get();
 		UComfySubsystem* This = WeakThis.Get();
-		if (!Job || !This || Job->IsFinished())
+		if (!Job || !This || Job->IsFinished() || Job->RecoveryAttempt != Attempt)
 		{
 			return;
 		}
 		switch (Result)
 		{
 		case EComfyPollResult::Pending:
-			ComfyHttp::Delay(FMath::Max(Base, NextPoll), [WeakJob, WeakThis, Backend, StartSeconds]()
+			ComfyHttp::Delay(FMath::Max(Base, NextPoll), [WeakJob, WeakThis, Backend, StartSeconds, Attempt]()
 			{
-				if (WeakJob.IsValid() && WeakThis.IsValid())
+				if (WeakJob.IsValid() && WeakThis.IsValid() && WeakJob->RecoveryAttempt == Attempt)
 				{
 					WeakThis->PollJob(WeakJob.Get(), Backend, StartSeconds);
 				}
@@ -1085,17 +1143,29 @@ void UComfySubsystem::PollJob(UComfyJob* Job, TSharedPtr<IComfyBackend> Backend,
 			Job->Fail(Error);
 			break;
 		case EComfyPollResult::Canceled:
-			Job->ErrorMessage = Error;
-			Job->FinishedAt = FDateTime::UtcNow();
-			Job->SetState(EComfyJobState::Canceled);
-			Job->OnFailed.Broadcast(Job);
-			Job->OnFinishedNative.Broadcast(Job);
+			Job->ConfirmCanceled(Error);
 			break;
 		case EComfyPollResult::Done:
+			Job->bCancellationPending = false;
+			Job->bGenerationCompleted = true;
 			if (Job->Outputs.Num() == 0)
 			{
 				Job->Fail(TEXT("The workflow finished but produced no files. Check that it ends in a Save node."));
 				return;
+			}
+			// The original workflow asset may no longer be installed or may have changed.
+			if (!Job->Workflow)
+			{
+				for (auto& File : Job->Outputs)
+				{
+					const auto* Output = Job->OutputBindings.FindByPredicate([&File](const FComfyWorkflowOutput& Item)
+						{ return !Item.NodeId.IsEmpty() && Item.NodeId == File.NodeId; });
+					if (!Output) continue;
+					File.Name = Output->Name;
+					File.Role = Output->Role;
+					File.ImportRule = Output->ImportRule;
+					if (File.Kind == EComfyOutputKind::File) File.Kind = Output->Kind;
+				}
 			}
 			Job->SetState(EComfyJobState::Downloading);
 			This->DownloadOutputs(Job, Backend, 0);
@@ -1110,6 +1180,12 @@ void UComfySubsystem::DownloadOutputs(UComfyJob* Job, TSharedPtr<IComfyBackend> 
 	{
 		return;
 	}
+	while (Job->Outputs.IsValidIndex(Index) && Job->CanReuseDownloadedOutput(Job->Outputs[Index])) ++Index;
+	if (Job->bBrowserJob && Job->CanDetach() && Job->RecoveryScope != RecoveryScopeFor(Job, Backend->GetProfile(), {}))
+	{
+		Job->Interrupt(TEXT("The active Cloud account changed. Return to the original workspace to collect this result."));
+		return;
+	}
 	if (!Job->Outputs.IsValidIndex(Index))
 	{
 		Job->Complete();
@@ -1121,19 +1197,42 @@ void UComfySubsystem::DownloadOutputs(UComfyJob* Job, TSharedPtr<IComfyBackend> 
 
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
-	Backend->Download(Job->Outputs[Index], [WeakJob, WeakThis, Backend, Index](bool bOk, const FString& Error)
+	if (Job->IsFinished()) return;
+	// Backends write to the supplied path before notifying us. A late transfer from
+	// a detached attempt must never overwrite the successfully resumed output.
+	FComfyOutputFile Transfer = Job->Outputs[Index];
+	FString Staged;
+	if (Job->CanDetach())
+	{
+		Staged = Job->GetOutputDirectory() / (TEXT(".transfer-") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+		Transfer.LocalPath = Staged;
+	}
+	Backend->Download(Transfer, [WeakJob, WeakThis, Backend, Index, Staged, Attempt = Job->RecoveryAttempt](bool bOk, const FString& Error)
 	{
 		UComfyJob* Job = WeakJob.Get();
 		UComfySubsystem* This = WeakThis.Get();
-		if (!Job || !This)
+		if (!Staged.IsEmpty())
+		{
+			if (!Job || !This || Job->IsFinished() || Job->RecoveryAttempt != Attempt || !bOk)
+				IFileManager::Get().Delete(*Staged, false, false, true);
+			else if (IFileManager::Get().FileSize(*Staged) <= 0
+				|| !IFileManager::Get().Move(*Job->Outputs[Index].LocalPath, *Staged, true, false, false, true))
+			{
+				IFileManager::Get().Delete(*Staged, false, false, true);
+				Job->FailTransfer(TEXT("The downloaded output is empty or could not be saved."));
+				return;
+			}
+		}
+		if (!Job || !This || Job->IsFinished() || Job->RecoveryAttempt != Attempt)
 		{
 			return;
 		}
 		if (!bOk)
 		{
-			Job->Fail(Error);
+			Job->FailTransfer(Error);
 			return;
 		}
+		Job->MarkOutputDownloaded(Job->Outputs[Index]);
 		This->DownloadOutputs(Job, Backend, Index + 1);
 	});
 }
@@ -1150,20 +1249,7 @@ namespace ComfyRouterPrivate
 		return Profile.BaseUrl + TEXT("/v2/models/") + ComfyHttp::UrlEncode(Provider) + TEXT("/") + ComfyHttp::UrlEncode(Model);
 	}
 
-	static FString ExtensionFromContentType(const FString& ContentType)
-	{
-		if (ContentType.Contains(TEXT("text/plain"))) return TEXT("txt");
-		if (ContentType.Contains(TEXT("flac"))) return TEXT("flac");
-		if (ContentType.Contains(TEXT("gif"))) return TEXT("gif");
-		if (ContentType.Contains(TEXT("png"))) return TEXT("png");
-		if (ContentType.Contains(TEXT("jpeg"))) return TEXT("jpg");
-		if (ContentType.Contains(TEXT("webp"))) return TEXT("webp");
-		if (ContentType.Contains(TEXT("wav"))) return TEXT("wav");
-		if (ContentType.Contains(TEXT("mpeg"))) return TEXT("mp3");
-		if (ContentType.Contains(TEXT("mp4"))) return TEXT("mp4");
-		if (ContentType.Contains(TEXT("gltf-binary"))) return TEXT("glb");
-		return TEXT("bin");
-	}
+	using ComfyOutputs::ExtensionFromContentType;
 
 	static bool ValidId(const FString& Id)
 	{
@@ -1174,6 +1260,49 @@ namespace ComfyRouterPrivate
 			if (!FChar::IsAlnum(C) && !FCString::Strchr(TEXT("-_./:"), C)) return false;
 		return true;
 	}
+
+	static void RequestQuote(const FComfyBackendProfile& Profile, const FString& Key, const FString& Model,
+		const TSharedPtr<FJsonObject>& Body, TFunction<void(bool, const FComfyCreditQuote&, const FString&)> Done)
+	{
+		const FString Url = ModelPath(Profile, Model) + TEXT("/estimate");
+		ComfyHttp::SendJson(TEXT("POST"), Url, {{TEXT("Authorization"), TEXT("Bearer ") + Key}}, Body.ToSharedRef(),
+			[Done = MoveTemp(Done), Url](const ComfyHttp::FResponse& Reply)
+		{
+			if (!Reply.IsOk() || !Reply.Json || !Reply.Raw || !ComfyHttp::IsSameOrigin(Url, Reply.Raw->GetEffectiveURL()))
+			{
+				Done(false, {}, FString::Printf(TEXT("Router could not quote this request (HTTP %d). No generation was submitted."), Reply.Code));
+				return;
+			}
+			Done(true, FComfyCreditQuote::Parse(Reply.Json), {});
+		});
+	}
+
+	static void ReadCharge(UComfyJob* Job, const ComfyHttp::FResponse& Response, const FString& BaseUrl)
+	{
+		if (!Response.Raw || !ComfyHttp::IsSameOrigin(BaseUrl, Response.Raw->GetEffectiveURL())) return;
+		const double Previous = Job->Credits.ReportedCredits;
+		Job->Credits.ReadReported(Response.Raw->GetHeader(TEXT("X-Comfy-Credits-Used")));
+		if (Previous != Job->Credits.ReportedCredits) Job->SaveRecord();
+	}
+}
+
+void UComfySubsystem::QuoteRouterModelNative(const FString& ModelId, const FString& RequestJson,
+	TFunction<void(bool, const FComfyCreditQuote&, const FString&)> Done, FName Backend)
+{
+	FComfyBackendProfile Profile;
+	TSharedPtr<FJsonObject> Body;
+	if (!FindRouterProfile(Backend, Profile) || !ComfyRouterPrivate::ValidId(ModelId) || !ComfyJson::Parse(RequestJson, Body))
+	{
+		Done(false, {}, TEXT("Choose a valid Router profile, model ID and JSON request object."));
+		return;
+	}
+	const FString Key = ResolveApiKey(Profile);
+	if (Key.IsEmpty() || IsApiKeyRefused(Profile))
+	{
+		Done(false, {}, TEXT("Router needs a valid API key to quote the request."));
+		return;
+	}
+	ComfyRouterPrivate::RequestQuote(Profile, Key, ModelId, Body, MoveTemp(Done));
 }
 
 UComfyJob* UComfySubsystem::RunRouterModelFromSchema(const FString& SchemaJson, const FString& InputsJson, FName Backend, bool bAllowCreditSpend)
@@ -1185,7 +1314,7 @@ UComfyJob* UComfySubsystem::RunRouterModelFromSchema(const FString& SchemaJson, 
 	else if (UComfyRouterModel::BuildRouterRequest(SchemaJson, InputsJson, Model, Body, Used, Error))
 	{
 		auto* Job = RunRouterModel(Model, Body, Profile.Name);
-		ComfyJson::Parse(Used, Job->UsedInputs);
+		ComfyJson::Parse(ComfyPrivacyFilter::SanitizeJson(Used), Job->UsedInputs);
 		if (Job->UsedInputs)
 		{
 			for (auto It = Job->UsedInputs->Values.CreateIterator(); It; ++It)
@@ -1204,6 +1333,12 @@ UComfyJob* UComfySubsystem::RunRouterModelFromSchema(const FString& SchemaJson, 
 
 UComfyJob* UComfySubsystem::RunTatamiRouter(bool bText, const FString& Prompt, int64 Seed, const FString& ImageFile,
 	FName Backend, bool bAllowCreditSpend)
+{
+	return RunTatamiRouterWithQuote(bText, Prompt, Seed, ImageFile, Backend, bAllowCreditSpend, {});
+}
+
+UComfyJob* UComfySubsystem::RunTatamiRouterWithQuote(bool bText, const FString& Prompt, int64 Seed, const FString& ImageFile,
+	FName Backend, bool bAllowCreditSpend, TFunction<bool(const FComfyCreditQuote&)> Confirm)
 {
 	FComfyBackendProfile Profile;
 	const bool bFound = FindRouterProfile(Backend, Profile);
@@ -1233,7 +1368,7 @@ UComfyJob* UComfySubsystem::RunTatamiRouter(bool bText, const FString& Prompt, i
 		Job->Inputs.Add(TEXT("prompt"), Prompt);
 		Job->Inputs.Add(TEXT("seed"), LexToString(Seed));
 		Job->UsedInputs = Body;
-		SubmitRouterRequest(Job, Profile, Key, Body);
+		SubmitRouterRequest(Job, Profile, Key, Body, MoveTemp(Confirm));
 		return Job;
 	}
 
@@ -1245,7 +1380,7 @@ UComfyJob* UComfySubsystem::RunTatamiRouter(bool bText, const FString& Prompt, i
 	}
 	Job->Inputs.Add(TEXT("image"), ImageFile);
 	ComfyTatamiUpload::Upload(Job, Profile, Key, ImageFile,
-		[WeakThis = TWeakObjectPtr<UComfySubsystem>(this), WeakJob = TWeakObjectPtr<UComfyJob>(Job), Profile, Key]
+		[WeakThis = TWeakObjectPtr<UComfySubsystem>(this), WeakJob = TWeakObjectPtr<UComfyJob>(Job), Profile, Key, Confirm = MoveTemp(Confirm)]
 		(const FString& SignedUrl, const FString& UploadError)
 		{
 			auto* This = WeakThis.Get();
@@ -1262,7 +1397,7 @@ UComfyJob* UComfySubsystem::RunTatamiRouter(bool bText, const FString& Prompt, i
 			FString Error;
 			const auto Body = ComfyTatamiRouter::ImageRequest(SignedUrl, Error);
 			if (!Body) { Pending->Fail(Error); return; }
-			This->SubmitRouterRequest(Pending, Profile, Key, Body);
+			This->SubmitRouterRequest(Pending, Profile, Key, Body, Confirm);
 		});
 	return Job;
 }
@@ -1272,25 +1407,13 @@ UComfyJob* UComfySubsystem::RunRouterModel(const FString& ModelId, const FString
 	using namespace ComfyRouterPrivate;
 
 	FComfyBackendProfile Profile;
-	FName BackendName = Backend;
-	if (BackendName.IsNone())
-	{
-		// Router calls go to the first Router profile unless one is named.
-		for (const FComfyBackendProfile& Candidate : GetDefault<UComfySettings>()->Backends)
-		{
-			if (Candidate.Kind == EComfyBackendKind::Router)
-			{
-				BackendName = Candidate.Name;
-				break;
-			}
-		}
-	}
-	UComfyJob* Job = NewJob(BackendName, ModelId);
+	const bool bFound = FindRouterProfile(Backend, Profile);
+	UComfyJob* Job = NewJob(bFound ? Profile.Name : Backend, ModelId);
 	Job->ModelId = ModelId;
 	Job->BackendKind = EComfyBackendKind::Router;
-	if (!GetBackendProfile(BackendName, Profile) || Profile.Kind != EComfyBackendKind::Router)
+	if (!bFound)
 	{
-		Job->Fail(TEXT("No Comfy Router backend. Add one in Project Settings > Plugins > Comfy with Kind = Router and URL https://api.comfy.org."));
+		Job->Fail(TEXT("Select a valid Comfy Router profile or specify its name. Multiple Router profiles require an explicit selection."));
 		return Job;
 	}
 	if (!Profile.bAllowCreditSpend || !ValidId(ModelId))
@@ -1311,11 +1434,56 @@ UComfyJob* UComfySubsystem::RunRouterModel(const FString& ModelId, const FString
 		return Job;
 	}
 
+	// Record the provider parameters before dispatch. Keep exact numeric seeds and nested values.
+	if (ComfyJson::Parse(ComfyPrivacyFilter::SanitizeJson(RequestJson), Job->UsedInputs))
+	{
+		for (const auto& Field : Job->UsedInputs->Values)
+		{
+			const auto& Value = Field.Value;
+			FString Saved = Value->Type == EJson::String ? Value->AsString() : ComfyJson::Canonical(Value);
+			if (Saved != TEXT("[private]") && Saved != TEXT("[inline data]")) Job->Inputs.Add(FString(Field.Key), MoveTemp(Saved));
+		}
+	}
 	SubmitRouterRequest(Job, Profile, Key, Body);
 	return Job;
 }
 
 void UComfySubsystem::SubmitRouterRequest(UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key,
+	const TSharedPtr<FJsonObject>& Body, TFunction<bool(const FComfyCreditQuote&)> Confirm)
+{
+	if (Job->IsFinished()) return;
+	const auto* Settings = GetDefault<UComfySettings>();
+	if (!Confirm && Settings->RouterBatchCreditLimit == 0 && Settings->RouterProjectCreditLimit == 0)
+	{
+		DispatchRouterRequest(Job, Profile, Key, Body);
+		return;
+	}
+	ComfyRouterPrivate::RequestQuote(Profile, Key, Job->ModelId, Body,
+		[WeakThis = TWeakObjectPtr<UComfySubsystem>(this), WeakJob = TWeakObjectPtr<UComfyJob>(Job), Profile, Key,
+			Body, Confirm = MoveTemp(Confirm)](bool bOk, const FComfyCreditQuote& Quote, const FString& QuoteError)
+	{
+		auto* This = WeakThis.Get();
+		auto* Pending = WeakJob.Get();
+		if (!Pending || Pending->IsFinished() || !This) return;
+		if (!bOk) { Pending->Fail(QuoteError); return; }
+		Pending->Credits.Quote = Quote;
+		FString Error;
+		if (!This->CheckRouterBudget(Quote, 1, Error)) { Pending->Fail(Error); return; }
+		if (Confirm && !Confirm(Quote)) { if (WeakJob.IsValid()) WeakJob->Cancel(); return; }
+		if (!WeakJob.IsValid() || !WeakThis.IsValid() || Pending->IsFinished()) return;
+		FComfyBackendProfile Current;
+		if (!This->FindRouterProfile(Profile.Name, Current) || !Current.bAllowCreditSpend
+			|| !Current.BaseUrl.Equals(Profile.BaseUrl, ESearchCase::CaseSensitive)
+			|| !This->ResolveApiKey(Current).Equals(Key, ESearchCase::CaseSensitive) || This->IsApiKeyRefused(Current))
+		{
+			Pending->Fail(TEXT("Router settings changed during the quote. Check the profile before running again."));
+			return;
+		}
+		This->DispatchRouterRequest(Pending, Profile, Key, Body);
+	});
+}
+
+void UComfySubsystem::DispatchRouterRequest(UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key,
 	const TSharedPtr<FJsonObject>& Body)
 {
 	using namespace ComfyRouterPrivate;
@@ -1329,17 +1497,51 @@ void UComfySubsystem::SubmitRouterRequest(UComfyJob* Job, const FComfyBackendPro
 	Job->SetState(EComfyJobState::Queued);
 	// An image submission may already have a listener that cancels during this broadcast.
 	if (Job->IsFinished()) return;
+	// Recheck after any modal or state listener. Reserve synchronously on the game thread.
+	FString BudgetError;
+	if (!CheckRouterBudget(Job->Credits.Quote, 1, BudgetError)) { Job->Fail(BudgetError); return; }
+	Job->Credits.bSubmitted = true;
+	Job->RecoveryScope = RecoveryScopeFor(Job, Profile, Key);
+	if (!Job->SaveRecord())
+	{
+		Job->Credits.bSubmitted = false;
+		Job->Fail(TEXT("Cannot checkpoint the Router request. Check the project's Saved folder. Nothing was submitted."));
+		return;
+	}
 	ComfyHttp::SendJson(TEXT("POST"), ModelPath(Profile, ModelId) + TEXT("/requests"), Headers, Body.ToSharedRef(), [WeakJob, WeakThis, Profile, Key, ModelId](const ComfyHttp::FResponse& Response)
 	{
 		UComfyJob* Job = WeakJob.Get();
 		UComfySubsystem* This = WeakThis.Get();
 		if (!Job || !This) return;
+		if (Response.IsOk() && Response.Json)
+		{
+			const TSharedPtr<FJsonObject>* Estimate = nullptr;
+			if (Response.Json->TryGetObjectField(TEXT("estimate"), Estimate))
+			{
+				const FComfyCreditQuote Admission = FComfyCreditQuote::Parse(*Estimate);
+				if (Admission.IsKnown() || !Job->Credits.Quote.IsKnown()) Job->Credits.Quote = Admission;
+			}
+		}
+		else if (Response.Raw && ComfyHttp::IsSameOrigin(Profile.BaseUrl, Response.Raw->GetEffectiveURL()))
+		{
+			// Only documented pre-dispatch rejections release the reservation. Other
+			// failures may still be charged even when no result was received.
+			const FString ErrorType = Response.Raw->GetHeader(TEXT("X-Comfy-Error-Type"));
+			Job->Credits.bRejectedBeforeDispatch = Response.Code == 402 || Response.Code == 403 || Response.Code == 404
+				|| (Response.Code == 400 && ErrorType == TEXT("invalid_input"))
+				|| (Response.Code == 429 && ErrorType == TEXT("rate_limited"))
+				|| (Response.Code == 422 && Response.Raw->GetHeader(TEXT("X-Comfy-Upstream-Status")).IsEmpty());
+		}
+		ComfyRouterPrivate::ReadCharge(Job, Response, Profile.BaseUrl);
 		if (!Response.IsOk() || !ComfyBackendShared::ReadId(Response.Json, TEXT("request_id"), Job->RemoteId))
 		{
 			Job->Fail(Response.Describe(FString::Printf(TEXT("Submitting to %s"), *ModelId))
 				+ TEXT(" Check the request before retrying. Idempotency key: ") + Job->IdempotencyKey);
 			return;
 		}
+		const bool bCanceledLocally = Job->State == EComfyJobState::Canceled;
+		if (bCanceledLocally) Job->NoteLateCancellation();
+		else Job->SaveRecord();
 		const FString RequestUrl = ModelPath(Profile, ModelId) + TEXT("/requests/") + ComfyHttp::UrlEncode(Job->RemoteId);
 		auto ControlUrl = [&](const TCHAR* Field, const FString& Default)
 		{
@@ -1356,14 +1558,117 @@ void UComfySubsystem::SubmitRouterRequest(UComfyJob* Job, const FComfyBackendPro
 		{
 			ComfyHttp::Send(TEXT("PUT"), CancelUrl, { { TEXT("Authorization"), TEXT("Bearer ") + Key } }, [](const ComfyHttp::FResponse&) {});
 		};
-		if (Job->State == EComfyJobState::Canceled)
+		if (bCanceledLocally)
 		{
 			Job->CancelHandler();
-			Job->SaveRecord();
 			return;
 		}
 		This->RouterPoll(Job, Profile, Key, StatusUrl, ResponseUrl, FPlatformTime::Seconds());
 	});
+}
+
+FString UComfySubsystem::RecoveryScopeFor(const UComfyJob* Job, const FComfyBackendProfile& Profile, const FString& Key) const
+{
+	// A profile name is editable and an environment variable may point at a different
+	// account after restart. Bind the checkpoint to the actual identity used at dispatch.
+	auto Scope = MakeShared<FJsonObject>();
+	Scope->SetStringField(TEXT("job"), Job->JobId);
+	Scope->SetStringField(TEXT("profile"), Profile.Name.ToString());
+	Scope->SetStringField(TEXT("url"), Profile.BaseUrl);
+	Scope->SetStringField(TEXT("project"), Profile.ProjectId);
+	Scope->SetStringField(TEXT("model"), Job->ModelId);
+	Scope->SetNumberField(TEXT("kind"), int32(Profile.Kind));
+	if (Job->bBrowserJob)
+	{
+		if (!CloudAccount.bSignedIn || (CloudAccount.Email.IsEmpty() && CloudAccount.WorkspaceId.IsEmpty())) return {};
+		Scope->SetStringField(TEXT("account"), CloudAccount.Email);
+		Scope->SetStringField(TEXT("workspace"), CloudAccount.WorkspaceId.IsEmpty() ? CloudAccount.Workspace : CloudAccount.WorkspaceId);
+	}
+	else
+	{
+		if (Key.IsEmpty()) return {};
+		Scope->SetStringField(TEXT("credential"), Key);
+	}
+	return ComfyJson::Digest(Scope);
+}
+
+bool UComfySubsystem::DetachJob(UComfyJob* Job, FString& Error)
+{
+	Error.Reset();
+	if (!IsValid(Job) || !Jobs.Contains(Job) || !Job->CanDetach())
+	{
+		Error = TEXT("Wait for an acknowledged Cloud or Router request before detaching.");
+		return false;
+	}
+	if (!Job->SaveRecord())
+	{
+		Error = TEXT("Could not save the request ID. Check the project's Saved folder. Tracking continues.");
+		return false;
+	}
+	Job->Interrupt(TEXT("Tracking stopped. Resume to check the existing request without generating again."));
+	return true;
+}
+
+bool UComfySubsystem::ResumeJob(UComfyJob* Job, FString& Error, bool bFetchVariant)
+{
+	Error.Reset();
+	if (!IsValid(Job) || !Jobs.Contains(Job) || Job->Backend.IsNone() || Job->RemoteId.IsEmpty()
+		|| (bFetchVariant ? !Job->Succeeded() || Job->BackendKind != EComfyBackendKind::Router : !Job->CanResume()))
+	{
+		Error = TEXT("This run has no recoverable request. Check the original backend before starting a new run.");
+		return false;
+	}
+	FComfyBackendProfile Profile;
+	if (!GetBackendProfile(Job->Backend, Profile) || Profile.Kind != Job->BackendKind || Profile.ProjectId != Job->ProjectId
+		|| (Profile.Kind != EComfyBackendKind::Router && Profile.Kind != EComfyBackendKind::Cloud && Profile.Kind != EComfyBackendKind::Deployment))
+	{
+		Error = TEXT("Restore this run's original backend profile and project before resuming.");
+		return false;
+	}
+	const bool bRouter = Profile.Kind == EComfyBackendKind::Router;
+	const FString Key = ResolveApiKey(Profile);
+	if (Job->RecoveryScope.IsEmpty() || Job->RecoveryScope != RecoveryScopeFor(Job, Profile, Key)
+		|| (bRouter && !ComfyRouterPrivate::ValidId(Job->ModelId))
+		|| (Job->bBrowserJob && (!PageChannel || !PageChannel->IsReady()))
+		|| (!Job->bBrowserJob && IsApiKeyRefused(Profile)))
+	{
+		Error = TEXT("Resume requires the original server and API key or the original signed-in Cloud workspace.");
+		return false;
+	}
+
+	// The first attempt already notified its one-shot listeners. Do not re-run import,
+	// replacement or Blueprint completion actions when fetching an existing result.
+	Job->OnFinishedNative.Clear();
+	Job->OnCompleted.Clear();
+	Job->OnFailed.Clear();
+	ObserveJob(Job);
+	++Job->RecoveryAttempt;
+	Job->bFetchingVariant = bFetchVariant;
+	if (bFetchVariant) Job->PreviousOutputs = Job->Outputs;
+	Job->ErrorMessage.Reset();
+	Job->bTransferFailed = false;
+	Job->FinishedAt = FDateTime();
+	Job->Progress = FComfyProgress();
+	Job->State = EComfyJobState::Pending;
+	if (bRouter)
+	{
+		const FString Url = ComfyRouterPrivate::ModelPath(Profile, Job->ModelId) + TEXT("/requests/") + ComfyHttp::UrlEncode(Job->RemoteId);
+		Job->CancelHandler = [Url, Key]()
+		{
+			ComfyHttp::Send(TEXT("PUT"), Url + TEXT("/cancel"), {{TEXT("Authorization"), TEXT("Bearer ") + Key}}, [](const ComfyHttp::FResponse&) {});
+		};
+		Job->SetState(EComfyJobState::Queued);
+		if (Job->bGenerationCompleted) RouterCollect(Job, Profile, Key, Url, FPlatformTime::Seconds());
+		else RouterPoll(Job, Profile, Key, Url + TEXT("/status"), Url, FPlatformTime::Seconds());
+	}
+	else
+	{
+		if (Job->bBrowserJob) Job->BackendImpl = MakeShared<FComfyPageBackend>(Profile, PageChannel.ToSharedRef());
+		else Job->BackendImpl = MakeShared<FComfyApiV2Backend>(Profile, Key);
+		Job->SetState(EComfyJobState::Queued);
+		PollJob(Job, Job->BackendImpl, FPlatformTime::Seconds());
+	}
+	return true;
 }
 
 void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, FString ApiKey, FString StatusUrl, FString ResponseUrl, double StartSeconds)
@@ -1374,27 +1679,44 @@ void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, F
 	}
 	if (FPlatformTime::Seconds() - StartSeconds > GetDefault<UComfySettings>()->JobTimeoutMinutes * 60.0)
 	{
-		Job->Fail(TEXT("Timed out waiting for Comfy Router."));
+		Job->Interrupt(TEXT("Tracking timed out. Resume to check the original Router request."));
 		return;
 	}
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
-	ComfyHttp::Send(TEXT("GET"), StatusUrl, { { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } }, [WeakJob, WeakThis, Profile, ApiKey, StatusUrl, ResponseUrl, StartSeconds](const ComfyHttp::FResponse& Response)
+	const uint32 Attempt = Job->RecoveryAttempt;
+	ComfyHttp::Send(TEXT("GET"), StatusUrl, { { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } }, [WeakJob, WeakThis, Profile, ApiKey, StatusUrl, ResponseUrl, StartSeconds, Attempt](const ComfyHttp::FResponse& Response)
 	{
 		UComfyJob* Job = WeakJob.Get();
 		UComfySubsystem* This = WeakThis.Get();
-		if (!Job || !This || Job->IsFinished())
+		if (!Job || !This || Job->IsFinished() || Job->RecoveryAttempt != Attempt)
 		{
 			return;
 		}
+		ComfyRouterPrivate::ReadCharge(Job, Response, Profile.BaseUrl);
 		const float Wait = FMath::Clamp(Response.RetryAfter(2.f), 0.25f, 60.f);
+		if (Response.IsOk() && !Response.Json)
+		{
+			Job->Interrupt(TEXT("Router returned an unreadable status. Resume to check the original request."));
+			return;
+		}
 		if (Response.IsOk() && Response.Json.IsValid())
 		{
 			FString Status;
-			if (!Response.Json->TryGetStringField(TEXT("status"), Status) ||
-				(Status != TEXT("IN_QUEUE") && Status != TEXT("IN_PROGRESS") && Status != TEXT("COMPLETED")))
+			Response.Json->TryGetStringField(TEXT("status"), Status);
+			if (Status == TEXT("CANCELED") || Status == TEXT("CANCELLED"))
 			{
-				Job->Fail(TEXT("Router returned a failed or unknown status."));
+				Job->ConfirmCanceled(TEXT("Canceled on Comfy Router."));
+				return;
+			}
+			if (Status == TEXT("FAILED") || Status == TEXT("EXPIRED"))
+			{
+				Job->Fail(TEXT("Router reported a failed or expired request."));
+				return;
+			}
+			if (Status != TEXT("IN_QUEUE") && Status != TEXT("IN_PROGRESS") && Status != TEXT("COMPLETED"))
+			{
+				Job->Interrupt(TEXT("Unknown Router status. Resume to check the original request."));
 				return;
 			}
 			FComfyProgress Progress = Job->Progress;
@@ -1413,6 +1735,9 @@ void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, F
 					Job->Fail(TEXT("Router could not complete the generation. Check the request in Comfy before trying again."));
 					return;
 				}
+				Job->bCancellationPending = false;
+				Job->bGenerationCompleted = true;
+				Job->SaveRecord();
 				This->RouterCollect(Job, Profile, ApiKey, ResponseUrl, StartSeconds);
 				return;
 			}
@@ -1420,12 +1745,12 @@ void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, F
 		}
 		else if (Response.bConnected && Response.Code >= 400 && Response.Code < 500 && Response.Code != 429)
 		{
-			Job->Fail(Response.Describe(TEXT("Checking the Router request")));
+			Job->Interrupt(Response.Describe(TEXT("Checking the Router request")));
 			return;
 		}
-		ComfyHttp::Delay(Wait, [WeakJob, WeakThis, Profile, ApiKey, StatusUrl, ResponseUrl, StartSeconds]()
+		ComfyHttp::Delay(Wait, [WeakJob, WeakThis, Profile, ApiKey, StatusUrl, ResponseUrl, StartSeconds, Attempt]()
 		{
-			if (WeakJob.IsValid() && WeakThis.IsValid())
+			if (WeakJob.IsValid() && WeakThis.IsValid() && WeakJob->RecoveryAttempt == Attempt)
 			{
 				WeakThis->RouterPoll(WeakJob.Get(), Profile, ApiKey, StatusUrl, ResponseUrl, StartSeconds);
 			}
@@ -1438,9 +1763,9 @@ void UComfySubsystem::RouterPoll(UComfyJob* Job, FComfyBackendProfile Profile, F
 static void VerifyTatamiFiles(UComfyJob* Job)
 {
 	FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
-	Async(EAsyncExecution::ThreadPool, [WeakJob = TWeakObjectPtr<UComfyJob>(Job), Files = Job->Outputs]()
+	Async(EAsyncExecution::ThreadPool, [WeakJob = TWeakObjectPtr<UComfyJob>(Job), Files = Job->Outputs, Attempt = Job->RecoveryAttempt]()
 	{
-		FString Error;
+		FString Error, InvalidFile;
 		FIntPoint Expected = FIntPoint::ZeroValue;
 		for (const auto& File : Files)
 		{
@@ -1448,6 +1773,7 @@ static void VerifyTatamiFiles(UComfyJob* Job)
 			if (!ComfyTatamiRouter::ValidateMap(File.Name, File.LocalPath, Size, Error))
 			{
 				if (Error.IsEmpty()) Error = TEXT("A Tatami map could not be decoded.");
+				InvalidFile = File.FileName;
 				break;
 			}
 			if (File.Name == TEXT("texture")) continue;
@@ -1455,15 +1781,20 @@ static void VerifyTatamiFiles(UComfyJob* Job)
 			else if (Expected != Size)
 			{
 				Error = TEXT("Tatami returned material maps with inconsistent dimensions.");
+				InvalidFile = File.FileName;
 				break;
 			}
 		}
-		AsyncTask(ENamedThreads::GameThread, [WeakJob, Error]()
+		AsyncTask(ENamedThreads::GameThread, [WeakJob, Error, InvalidFile, Attempt]()
 		{
 			UComfyJob* Pending = WeakJob.Get();
-			if (!Pending || Pending->IsFinished()) return;
+			if (!Pending || Pending->IsFinished() || Pending->RecoveryAttempt != Attempt) return;
 			if (Error.IsEmpty()) Pending->Complete();
-			else Pending->Fail(Error);
+			else
+			{
+				Pending->InvalidateDownload(InvalidFile);
+				Pending->FailTransfer(Error);
+			}
 		});
 	});
 }
@@ -1475,40 +1806,42 @@ void UComfySubsystem::RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile
 	if (Job->IsFinished()) return;
 	if (FPlatformTime::Seconds() - StartSeconds > GetDefault<UComfySettings>()->JobTimeoutMinutes * 60.0)
 	{
-		Job->Fail(TEXT("Timed out collecting the Router result."));
+		Job->FailTransfer(TEXT("Timed out collecting the Router result."));
 		return;
 	}
 	TWeakObjectPtr<UComfySubsystem> WeakThis = this;
 	TWeakObjectPtr<UComfyJob> WeakJob = Job;
-	ComfyHttp::Send(TEXT("GET"), ResponseUrl, { { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } }, [WeakThis, WeakJob, Profile, ApiKey, ResponseUrl, StartSeconds](const ComfyHttp::FResponse& Response)
+	const uint32 CollectionAttempt = Job->RecoveryAttempt;
+	ComfyHttp::Send(TEXT("GET"), ResponseUrl, { { TEXT("Authorization"), TEXT("Bearer ") + ApiKey } }, [WeakThis, WeakJob, Profile, ApiKey, ResponseUrl, StartSeconds, CollectionAttempt](const ComfyHttp::FResponse& Response)
 	{
 		UComfyJob* Job = WeakJob.Get();
-		if (!Job || Job->IsFinished())
+		if (!Job || Job->IsFinished() || Job->RecoveryAttempt != CollectionAttempt)
 		{
 			return;
 		}
+		ComfyRouterPrivate::ReadCharge(Job, Response, Profile.BaseUrl);
 		// Completion can precede the result document. Retry the read, never the paid submission.
 		if (Response.Code == 202 || Response.Code == 429)
 		{
-			ComfyHttp::Delay(FMath::Clamp(Response.RetryAfter(2.f), .25f, 60.f), [WeakThis, WeakJob, Profile, ApiKey, ResponseUrl, StartSeconds]()
+			ComfyHttp::Delay(FMath::Clamp(Response.RetryAfter(2.f), .25f, 60.f), [WeakThis, WeakJob, Profile, ApiKey, ResponseUrl, StartSeconds, CollectionAttempt]()
 			{
-				if (WeakThis.IsValid() && WeakJob.IsValid())
+				if (WeakThis.IsValid() && WeakJob.IsValid() && WeakJob->RecoveryAttempt == CollectionAttempt)
 					WeakThis->RouterCollect(WeakJob.Get(), Profile, ApiKey, ResponseUrl, StartSeconds);
 			});
 			return;
 		}
 		if (!Response.IsOk())
 		{
-			Job->Fail(Response.Describe(TEXT("Collecting the Router result")));
+			Job->FailTransfer(Response.Describe(TEXT("Collecting the Router result")));
 			return;
 		}
-		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-		PlatformFile.CreateDirectoryTree(*Job->GetOutputDirectory());
-
+		Job->bGenerationCompleted = true;
+		const FString Directory = Job->GetOutputDirectory();
+		FPlatformFileManager::Get().GetPlatformFile().CreateDirectoryTree(*Directory);
 		const bool bTatami = ComfyTatamiRouter::IsModel(Job->ModelId);
 		if (bTatami && !Response.Json)
 		{
-			Job->Fail(TEXT("Tatami returned no material map list."));
+			Job->FailTransfer(TEXT("Tatami returned no material map list."));
 			return;
 		}
 		// Some models answer raw bytes instead of JSON.
@@ -1518,13 +1851,16 @@ void UComfySubsystem::RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile
 			File.Name = TEXT("result");
 			File.FileName = FString::Printf(TEXT("result.%s"), *ExtensionFromContentType(Response.ContentType));
 			File.Kind = ComfyTypes::KindFromFileName(File.FileName);
-			File.LocalPath = Job->GetOutputDirectory() / File.FileName;
-			if (Response.Bytes.IsEmpty() || Response.ContentType.Contains(TEXT("json")) || !FFileHelper::SaveArrayToFile(Response.Bytes, *File.LocalPath))
+			File.LocalPath = Directory / File.FileName;
+			if (Job->bFetchingVariant || Response.Bytes.IsEmpty() || (Response.ContentType.Contains(TEXT("json")) && !File.FileName.EndsWith(TEXT(".gltf")))
+				|| Response.ContentType.Contains(TEXT("html")) || (!Job->CanReuseDownloadedOutput(File)
+					&& !FFileHelper::SaveArrayToFile(Response.Bytes, *File.LocalPath)))
 			{
-				Job->Fail(TEXT("Unreadable Router result or failed to save the file."));
+				Job->FailTransfer(TEXT("Unreadable Router result or failed to save the file."));
 				return;
 			}
-			Job->Outputs.Add(File);
+			Job->Outputs = { File };
+			Job->MarkOutputDownloaded(File);
 			Job->Complete();
 			return;
 		}
@@ -1541,76 +1877,103 @@ void UComfySubsystem::RouterCollect(UComfyJob* Job, FComfyBackendProfile Profile
 			FString Error;
 			if (!ComfyTatamiRouter::ParseOutputs(Job->ModelId, Response.Json, Results, Error))
 			{
-				Job->Fail(Error);
+				Job->FailTransfer(Error);
 				return;
+			}
+			Job->Outputs.Reset();
+			for (const auto& Result : Results)
+			{
+				auto& File = Job->Outputs.AddDefaulted_GetRef();
+				File.Name = Result.Name;
+				File.Kind = Result.Kind;
+				File.Role = Result.Name == TEXT("basecolor") ? TEXT("base_color")
+					: Result.Name == TEXT("ao") ? TEXT("ambient_occlusion") : Result.Name;
+				File.FileName = Result.Name + TEXT(".png");
+				File.LocalPath = Directory / File.FileName;
 			}
 		}
 		else
 		{
-			Job->ResultJson = Response.Body;
-			FFileHelper::SaveStringToFile(Response.Body, *(Job->GetOutputDirectory() / TEXT("result.json")));
+			// Only this callback needs the signed storage links. Re-fetch them by
+			// request ID for recovery and optional formats, never by re-submitting.
 			Results = UComfyRouterModel::ExtractOutputs(Response.Json);
+			Job->ResultJson = ComfyPrivacyFilter::SanitizeJson(Response.Body);
+			if (Job->ResultJson.IsEmpty() || !FFileHelper::SaveStringToFile(Job->ResultJson, *(Directory / TEXT("result.json"))))
+			{
+				Job->FailTransfer(TEXT("Unable to save the sanitized Router result."));
+				return;
+			}
+			Job->Outputs = ComfyOutputs::Describe(Results, Directory);
+			ComfyOutputs::Prioritize(Job, &Results);
+			if (Job->bFetchingVariant && (Job->Outputs.IsEmpty() ||
+				Job->Outputs[0].FileName != Job->StudioInputs.FindRef(TEXT("primary_output"))))
+			{
+				Job->FailTransfer(TEXT("Router no longer lists the selected format."));
+				return;
+			}
 		}
 		if (Results.IsEmpty())
 		{
-			// Retain provider-specific JSON results for raw Router clients.
 			Job->Complete();
 			return;
 		}
+		const uint32 DownloadAttempt = Job->RecoveryAttempt;
 		Job->SetState(EComfyJobState::Downloading);
-		struct FPending { int32 Remaining = 0; bool bFailed = false; };
+		if (Job->IsFinished() || Job->RecoveryAttempt != DownloadAttempt) return;
+		Job->SaveRecord();
+
+		struct FPending { int32 Remaining = 0; FString Error; };
 		auto Pending = MakeShared<FPending>();
 		Pending->Remaining = Results.Num();
+		// Keep good downloads even when another transfer fails. A missing cover
+		// must not turn a usable mesh or sound into a failed generation.
+		const auto FinishOne = [WeakJob, DownloadAttempt, Pending, bTatami](const FComfyOutputFile& File, bool bSkipped, bool bOk)
+		{
+			UComfyJob* Current = WeakJob.Get();
+			if (!Current || Current->IsFinished() || Current->RecoveryAttempt != DownloadAttempt) return;
+			if (!bSkipped && bOk) Current->MarkOutputDownloaded(File);
+			else if (!bOk && !(ComfyOutputs::IsMixed(Current) && (File.Role == TEXT("preview") || File.Role == TEXT("reference"))) && Pending->Error.IsEmpty())
+				Pending->Error = FString::Printf(TEXT("Could not download or save %s."), *File.FileName);
+			if (--Pending->Remaining > 0) return;
+			if (!Pending->Error.IsEmpty()) Current->FailTransfer(Pending->Error);
+			else if (bTatami) VerifyTatamiFiles(Current);
+			else Current->Complete();
+		};
 		for (int32 i = 0; i < Results.Num(); ++i)
 		{
-			if (Job->IsFinished()) return;
+			if (Job->IsFinished() || Job->RecoveryAttempt != DownloadAttempt) return;
 			const auto& Result = Results[i];
-			FComfyOutputFile File;
-			File.Name = Result.Name;
-			File.Kind = Result.Kind;
-			if (bTatami)
+			const FComfyOutputFile File = Job->Outputs[i];
+			if (Job->CanReuseDownloadedOutput(File))
 			{
-				File.Role = Result.Name == TEXT("basecolor") ? TEXT("base_color")
-					: Result.Name == TEXT("ao") ? TEXT("ambient_occlusion") : Result.Name;
-				File.FileName = Result.Name + TEXT(".png");
+				FinishOne(File, false, true);
+				continue;
 			}
-			else File.FileName = FString::Printf(TEXT("output_%d.%s"), i, *ExtensionFromContentType(Result.ContentType));
-			File.LocalPath = Job->GetOutputDirectory() / File.FileName;
-			Job->Outputs.Add(File);
 			if (Result.Url.IsEmpty())
 			{
-				if (!FFileHelper::SaveArrayToFile(Result.Bytes, *File.LocalPath))
-				{
-					Job->Fail(TEXT("Could not write the inline Router result."));
-					return;
-				}
-				if (--Pending->Remaining == 0) Job->Complete();
+				FinishOne(File, false, !Result.Bytes.IsEmpty() && FFileHelper::SaveArrayToFile(Result.Bytes, *File.LocalPath));
+				continue;
+			}
+			if (!bTatami && !ComfyOutputs::ShouldDownload(Job, File))
+			{
+				FinishOne(File, true, true);
 				continue;
 			}
 			if (ComfyHttp::Origin(Result.Url).IsEmpty())
 			{
-				Job->Fail(TEXT("Invalid Router media URL."));
-				return;
+				FinishOne(File, false, false);
+				continue;
 			}
-			ComfyHttp::Download(Result.Url, {}, File.LocalPath, [WeakJob, Pending, bTatami](bool bOk, const FString& Error)
+			// A detached attempt must not overwrite a file from a later resume.
+			// Storage URLs carry their own authorization. No Router headers here.
+			ComfyHttp::Send(TEXT("GET"), Result.Url, {}, [WeakJob, DownloadAttempt, File, FinishOne](const ComfyHttp::FResponse& Media)
 			{
-				UComfyJob* Job = WeakJob.Get();
-				if (!Job || Job->IsFinished() || Pending->bFailed)
-				{
-					return;
-				}
-				if (!bOk)
-				{
-					Pending->bFailed = true;
-					Job->Fail(Error);
-					return;
-				}
-				if (--Pending->Remaining == 0)
-				{
-					if (bTatami) VerifyTatamiFiles(Job);
-					else Job->Complete();
-				}
-			});
+				const auto* Current = WeakJob.Get();
+				if (!Current || Current->IsFinished() || Current->RecoveryAttempt != DownloadAttempt) return;
+				const bool bReadable = Media.IsOk() && !Media.Bytes.IsEmpty() && !Media.ContentType.Contains(TEXT("html"))
+					&& (File.Kind == EComfyOutputKind::Text || File.FileName.EndsWith(TEXT(".gltf")) || !Media.ContentType.Contains(TEXT("json")));
+				FinishOne(File, false, bReadable && FFileHelper::SaveArrayToFile(Media.Bytes, *File.LocalPath));
+			}, 600.f);
 		}
 	}, 120.f);
 }
@@ -1622,7 +1985,11 @@ FName UComfySubsystem::GetBackendForTarget(EComfyBackendTarget Target) const
 	{
 	case EComfyBackendTarget::Desktop: Kind = EComfyBackendKind::Local; break;
 	case EComfyBackendTarget::Cloud: Kind = EComfyBackendKind::Cloud; break;
-	case EComfyBackendTarget::Router: Kind = EComfyBackendKind::Router; break;
+	case EComfyBackendTarget::Router:
+	{
+		FComfyBackendProfile Router;
+		return FindRouterProfile(NAME_None, Router) ? Router.Name : FName(TEXT("Select a Router profile"));
+	}
 	default: return NAME_None;
 	}
 
@@ -1668,16 +2035,32 @@ bool UComfySubsystem::FindRouterProfile(FName Backend, FComfyBackendProfile& Out
 	FName Name = Backend;
 	if (Name.IsNone())
 	{
+		if (GetBackendProfile(GetActiveBackend(), OutProfile) && OutProfile.Kind == EComfyBackendKind::Router) return true;
 		for (const FComfyBackendProfile& Candidate : GetDefault<UComfySettings>()->Backends)
 		{
-			if (Candidate.Kind == EComfyBackendKind::Router)
-			{
-				Name = Candidate.Name;
-				break;
-			}
+			if (Candidate.Kind != EComfyBackendKind::Router) continue;
+			if (!Name.IsNone() || Candidate.Name.IsNone()) return false;
+			Name = Candidate.Name;
 		}
 	}
-	return GetBackendProfile(Name, OutProfile) && OutProfile.Kind == EComfyBackendKind::Router;
+	return !Name.IsNone() && GetBackendProfile(Name, OutProfile) && OutProfile.Kind == EComfyBackendKind::Router;
+}
+
+FText UComfySubsystem::GetBillingIdentity(FName Backend) const
+{
+	FComfyBackendProfile Profile;
+	if (!GetBackendProfile(Backend, Profile)) return FText::FromString(TEXT("No valid backend selected"));
+	FString Variable;
+	const EComfyApiKeySource Source = GetApiKeySource(Profile, Variable);
+	if (ComfyProfile::CanUsePage(Profile) && (Source == EComfyApiKeySource::None || IsApiKeyRefused(Profile)) && CloudAccount.bSignedIn)
+		return FText::FromString(TEXT("Signed-in Comfy Cloud workspace"));
+	switch (Source)
+	{
+	case EComfyApiKeySource::Environment: return FText::FromString(TEXT("Environment key · workspace set by key"));
+	case EComfyApiKeySource::Session: return FText::FromString(TEXT("Session key · workspace set by key"));
+	case EComfyApiKeySource::EditorPreferences: return FText::FromString(TEXT("Saved project key · workspace set by key"));
+	default: return FText::FromString(Profile.Kind == EComfyBackendKind::Local ? TEXT("Local server") : TEXT("No verified billing identity"));
+	}
 }
 
 void UComfySubsystem::GetRouterModelSchema(const FString& ModelId, FComfyTextResultDelegate OnResult, FName Backend)

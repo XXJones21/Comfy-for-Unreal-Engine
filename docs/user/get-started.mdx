@@ -1,19 +1,21 @@
 ---
 title: "Get started with Comfy for Unreal"
-description: "Install the Comfy for Unreal plugin, connect it to Comfy Cloud or a local ComfyUI, and run your first Workflow from the Unreal Editor."
+description: "Connect Unreal Editor to ComfyUI, Cloud or Router, make your first material, check credits and recover interrupted jobs."
 ---
 
 Run ComfyUI workflows from the Unreal Editor and bring the results into your project. You can make textures, materials, sound waves and static meshes.
 
-If you already have Comfy Studio open, jump to [Texture Generator](#create-a-pbr-material-with-comfy-tatami) or [bring your own workflow](#add-your-own-workflow).
+Already in Comfy Studio? [Make a material](#create-a-pbr-material-with-comfy-tatami), [recover a job](#recover-an-interrupted-job) or [check credits](#check-costs-before-running).
+
+This guide describes the **0.3 preview**. The screenshots show earlier versions of Studio. The new controls are in the top bar.
 
 ## Requirements
 
 | Requirement | Details |
 | --- | --- |
 | Unreal Engine | 5.9 |
-| Operating system | Windows x64 (published ZIP) or macOS on Apple Silicon (source build). |
-| A place to run workflows | Comfy Cloud, a local ComfyUI such as Comfy Desktop or Portable, or a [configured server or deployment](../INTEGRATIONS.md#choose-a-profile). |
+| Operating system | Windows x64 or macOS on Apple Silicon. |
+| A backend | Use Comfy Cloud, Comfy Desktop, Portable or a [configured server or deployment](../INTEGRATIONS.md#choose-a-profile) for workflows. Comfy Router runs individual models, including both Tatami material generators. |
 
 Enabling Comfy for Unreal also enables Epic's ToolsetRegistry and Python Editor Script Plugin.
 
@@ -25,7 +27,7 @@ The **Graph** view uses Unreal's embedded web browser. On Mac, [sign in to Comfy
 
    Download the **Win64** or **notarized Mac** ZIP from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP. The 0.3 preview features below require a build from source on [Windows](../DEVELOPMENT.md#build-from-source) or [Mac](../MACOS.md).
 
-   This package targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
+   The Windows ZIP targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
 
 2. **Put the plugin in your project**
 
@@ -60,11 +62,17 @@ On Home, the backend picker and **Settings** are at the bottom of the sidebar. I
 | --- | --- |
 | Backend picker | Selects where Workflows run. The default list is **Desktop**, **Comfy Cloud** and **Comfy Router**. Your choice is saved in your editor preferences. |
 | Status dot and summary | Green when connected, red when not connected, and another color while Studio connects or waits for a Comfy Cloud sign-in. Hover the summary to see the full line and the backend's own message. |
-| **N running** | The number of runs in progress. It appears only while something runs. |
+| **Connections** | Shows the last check and credential source for each profile. Use **Check** beside a profile to test it without switching. |
+| **Jobs** | Shows active runs and recoverable jobs first. [Resume a download](#recover-an-interrupted-job) or export a credit report here. |
+| **Streamer Mode** | Hides sensitive details in Studio. [Check what stays visible](#share-your-screen). |
 | **Check** or **Retry** | Checks that the backend answers and accepts your key. |
 | **Settings** | Opens **Project Settings > Plugins > Comfy**, where the backends are defined. |
 
-For a single model call with **Comfy Router**, use **Run Comfy Router Model** in Blueprint or `RunRouterModel` through [Unreal MCP](../DEVELOPMENT.md). Router needs an API key. In 0.3, both Tatami cards also work with Router in Texture Generator. Other Studio templates need a workflow backend.
+### Share your screen
+
+Before going live, sign in, pick the workspace and check **Connections**. Turn on **Streamer Mode** in Studio or **Editor Preferences > Plugins > Comfy**. This hides the account, workspace list, balance, custom backend names, saved input details, paths, diagnostics and embedded web pages in Studio.
+
+**Live prompts and previews stay visible.** Check the form and your screen capture before streaming. The setting only affects Studio's display. System dialogs, other editor windows, logs, job files and exported reports can still contain private information. Turn it off in private to sign in, switch workspaces or use Graph.
 
 ## Connect a backend
 
@@ -84,20 +92,18 @@ A valid configured API key takes priority over your sign-in. If runs appear in a
 
 In 0.3, sign in once after upgrading. Reopen Studio in the same project to restore your Cloud session. If the session expires, the browser cache is cleared or you move the project, sign in again. **Log out** ends the browser session. Use **Remove** in the key settings to delete a saved API key separately.
 
-Your sign-in is kept between editor sessions. It's stored in your project's `Saved/Comfy/Browser` folder.
-
 > **Warning**
 >
-> Keep Comfy Studio open during browser-backed runs. Closing the tab interrupts Unreal's connection. A submitted job can keep running on Comfy Cloud. Check its history in **Graph** before starting another run.
+> Keep Studio open during browser-backed runs. To step away after Cloud accepts a job, use [Jobs > Detach](#recover-an-interrupted-job) first. The job may continue spending credits on Cloud.
 
 ### Comfy Cloud with a Comfy API Key
 
-An API key lets Studio submit jobs directly to Comfy Cloud. Use a key when the profile specifies a **Project ID**.
+An API key lets Studio submit jobs directly to Comfy Cloud. Use a key when the profile specifies a **Project ID**. The same setup works for Router.
 
 1. Create a key at [platform.comfy.org/profile/api-keys](https://platform.comfy.org/profile/api-keys).
 2. Open **Editor Preferences > Plugins > Comfy**. In 0.3 the same **API Key** row is also available in **Project Settings > Plugins > Comfy**.
 3. In 0.3, paste into the masked field and click **Save** or press **Enter**. The field clears after saving. Check for the saved status. Use **Remove** to delete it. The separate environment variable field is for a variable name only.
-4. In the backend picker, select **Comfy Cloud**, then click **Check** or **Retry**.
+4. Open **Connections**. Click **Check** beside **Comfy Cloud** or **Comfy Router**. Verify which key is in use, then select that backend in the picker.
 
 With the default Comfy Cloud profile, Studio uses the first available key in this order.
 
@@ -116,6 +122,12 @@ If you name a dedicated environment variable on a profile, only that variable su
 
 If a key is missing or refused, Studio can use your embedded sign-in only on the official Comfy Cloud endpoint with **Project ID** left blank.
 
+### Comfy Router
+
+Save a [Comfy API key](#comfy-cloud-with-a-comfy-api-key), select **Comfy Router**, then open a Tatami card in **Run**. Router uses the workspace associated with the key. Switching the browser workspace only affects browser-backed runs.
+
+For other single-model calls, use **Run Comfy Router Model** in Blueprint or [Unreal MCP](../INTEGRATIONS.md#use-router-with-unreal-mcp). The other Studio templates need a workflow backend.
+
 ### Comfy Desktop or local ComfyUI
 
 1. Start your local ComfyUI server in Desktop or Portable.
@@ -133,6 +145,16 @@ To connect to a specific server, open **Settings** on Home. In **Project Setting
 
 For Partner Nodes on a native local server, use a trusted fixed URL. Enable **Send Partner Node Key** and name a dedicated environment variable containing the key. This turns off local discovery for that profile. Partner Nodes can spend credits even on Desktop.
 
+## Check costs before running
+
+When Studio asks you to **Confirm generation**, check the backend, billing source and number of runs. An API key can belong to a different workspace from the one shown on Home. If the source looks wrong, decline and check **Connections**.
+
+- **Tatami on Router** asks for a quote before generation. The price can be exact, estimated, free or unknown. An unknown price can still cost credits. Image mode uploads your file to Comfy to obtain the quote, even if you decline the generation.
+- **Workflow runs** can use free runs or credits. Studio cannot quote the final charge for a Cloud graph.
+- **Project limits** live under **Project Settings > Plugins > Comfy > Credits**. Set **Paid Workflow Batch Limit** for the maximum number of paid workflow runs in one Studio batch. The two **Router** limits use credits. Zero disables each limit. A limit blocks a new Router run if the quote is unknown.
+
+Open **Jobs > Export credit report** and choose **CSV** or **JSON**. Studio saves the report under `Saved/Comfy/Reports`. It includes project jobs from Studio and agents. A blank reported cost means no figure was available. [How limits and reports work](../INTEGRATIONS.md#track-credit-use).
+
 ## Run a Workflow
 
 For the two material cards, go to [Texture Generator](#create-a-pbr-material-with-comfy-tatami). For the other starters and your own workflows, follow these steps.
@@ -142,13 +164,13 @@ For the two material cards, go to [Texture Generator](#create-a-pbr-material-wit
 3. Fill in the input cards in the left column.
 4. Check the options in the **IN UNREAL** card.
 5. Set **Batch** to the number of runs you want.
-6. Click **Run**.
+6. Click **Run** and review the billing source if prompted.
 
 ### Create a PBR material with Comfy Tatami
 
 On **Home**, select **Open in Run** on either Tatami card. Both open **Texture Generator**. Switch between **Text** and **Image** at the top of the form. **All apps** returns to Home.
 
-**Router in 0.3** takes a prompt and seed in Text mode, or an explicitly selected PNG, JPEG or WebP in Image mode. Image mode uploads the file to Comfy when you click **Make material**. Use a file up to 25 MiB and 32 megapixels, with sides from 64 to 8192 pixels. Both modes use credits and return five seamless maps. Text also returns the original texture. You can preview, export and import the result in Unreal.
+**Router** takes a prompt of up to 4,096 characters and a seed in Text mode, or a PNG, JPEG or WebP in Image mode. Image mode uploads the file to Comfy when you click **Make material**, before you confirm the quote. Use a file up to 25 MiB and 32 megapixels, with sides from 64 to 8192 pixels. Router sets the model and resolution and returns all five seamless maps. Text also returns the original texture.
 
 **Workflow backends** let you choose the model, resolution and maps as described below. Use Desktop or Cloud if you need to edit the graph.
 
@@ -159,11 +181,11 @@ On **Home**, select **Open in Run** on either Tatami card. Both open **Texture G
 
 For a first text run, try *worn granite cobblestones in cool gray and warm taupe, curved rows with narrow sand-filled joints, moss and small chips along the edges*. The generator adds a top-down view and even lighting to a short description.
 
-1. Turn on **Seamless** for a repeating surface if the model supports it. Leave **Base color**, **Normal**, **Height**, **Roughness** and **Ambient occlusion** on for a full material.
+1. On a workflow backend, turn on **Seamless** if the model supports it. Leave **Base color**, **Normal**, **Height**, **Roughness** and **Ambient occlusion** on for a full material.
 2. Open **Unreal import options**. By default, Studio imports the maps and creates a parent material and an instance in `/Game/Comfy/Generated`.
-3. Check the backend and click **Make material**. Cloud estimates are approximate. Partner models can spend credits even when you select Desktop. While a job runs, the button changes to **Cancel**.
+3. Check the backend and click **Make material**. Review any [credit confirmation](#check-costs-before-running). While a job runs, the button changes to **Cancel**.
 4. Choose a **Mesh** and set **Repeat** to **2×** to check the seams. Drag to orbit, scroll to zoom and double-click to reset.
-5. Click **Show assets** and drag the `MI_` instance onto a mesh. **Apply to selection** changes every material slot on the selected actors' mesh components. **Revert** restores those assignments.
+5. Click **Show assets** and drag the `MI_` instance onto a mesh. You can also use **Apply to selection** and [review the target slots](#replace-a-material-or-mesh).
 
 ![Texture Generator with a 4K MiniMax H3 prompt, five maps enabled and cobblestones repeating twice on a cylinder](../screenshots/texture-generator-4k.png)
 
@@ -179,15 +201,15 @@ The 3D preview uses textures up to 2048 pixels. **Export** saves a single origin
 
 #### Choose what to generate and import
 
-- **Generate fewer files.** Turn off unneeded maps before running. Text always saves the source texture. Turn off all five maps for **Make texture**. Image needs at least one map. Choosing only **Height** in Image mode imports a standalone 16-bit texture.
+- **Generate fewer files on a workflow backend.** Turn off unneeded maps before running. Text always saves the source texture. Turn off all five maps for **Make texture**. Image needs at least one map. Choosing only **Height** in Image mode imports a standalone 16-bit texture.
 - **Import later.** Under **Unreal import options**, clear **Import results when they finish**. With the result selected, click **Import** when you're ready.
 - **Keep just the textures.** Clear **Create a PBR material from selected maps**. To build the material later, select that result, re-enable the option and click **Import**. Studio uses the maps already downloaded for that job. Changing the generation switches affects the next run.
 
 #### Refine a prompt or open the graph
 
-Use **Fixed** under **Seed** to compare small changes. You can also choose **Random**, **Increment** or **Decrement**. **Enhance** submits a separate prompt-writing job to Qwen on the selected backend and can use credits.
+Use **Fixed** under **Seed** to compare small changes. You can also choose **Random**, **Increment** or **Decrement**. On a workflow backend, **Enhance** submits a separate prompt-writing job to Qwen and can use credits.
 
-Choose Desktop or Comfy Cloud to inspect the graph. On Home, **Open in Graph** opens the original template. On a result, **Open in ComfyUI** opens the graph for that run, including its saved choices. If the upload is unavailable on the current backend, choose the source image again in **Load Image**. Opening a graph does not start a run.
+Choose Desktop or Comfy Cloud to inspect the graph. On Home, **Open in Graph** opens the original template. On a workflow result, **Open in ComfyUI** opens the graph for that run, including its saved choices. Router results have no graph. If the upload is unavailable on the current backend, choose the source image again in **Load Image**. Opening a graph does not start a run.
 
 ![ComfyUI embedded in Studio showing the original Tatami template's 2K forest-floor prompt, seamless tiling nodes and sampler](../screenshots/tatami-graph.png)
 
@@ -215,7 +237,7 @@ Map controls appear only for textures the material uses. Older parents keep thei
 
 #### Local models for Tatami
 
-Standard Comfy Cloud ran both bundled workflows at 2K without a custom deployment. You can skip these downloads if you use Cloud.
+Standard Comfy Cloud ran both bundled workflows at 2K without a custom deployment. You can skip these downloads if you use Cloud or Router.
 
 For local runs, use ComfyUI **0.49.0 or later**. The [bundled templates](../../Resources/Templates/README.md) come from ComfyUI 0.49.2. Expand **Models** on a Home card to see the required file paths. Install the files under the active ComfyUI installation's `models` directory, keeping the subfolders intact. Click **Check** or **Retry** after installation.
 
@@ -243,8 +265,8 @@ The six other starters use the models listed below. On Desktop, install the file
 | **Seamless Texture** | A surface texture from a prompt | FLUX.2 Klein 4B uses `flux-2-klein-4b-fp8.safetensors` (3.8 GB), `qwen_3_4b.safetensors` (7.5 GB), `flux2-vae.safetensors` (321 MB) |
 | **Texture Restyle** | A changed copy of a texture, from an instruction | The same files as **Seamless Texture** |
 | **Texture Upscale** | A larger, sharper copy of a texture | `RealESRGAN_x4plus.safetensors` (67 MB) |
-| **Sound Effect** | A sound effect or ambience, up to 47 seconds | `stable-audio-open-1.0.safetensors` (4.9 GB), `t5-base.safetensors` (0.9 GB) |
-| **Music Track** | A music track, instrumental by default | `ace_step_1.5_turbo_aio.safetensors` (10 GB) |
+| **Sound Effect** | A sound effect or ambience, 1–47 seconds | `stable-audio-open-1.0.safetensors` (4.9 GB), `t5-base.safetensors` (0.9 GB) |
+| **Music Track** | A track of 10–240 seconds at 10–300 BPM, instrumental by default | `ace_step_1.5_turbo_aio.safetensors` (10 GB) |
 | **Image to Mesh** | An untextured static mesh from one image | `hunyuan3d-dit-v2_fp16.safetensors` (4.9 GB) |
 
 If a local model is missing, look for **Download** on its model card. See [A model card says "Not found on this backend"](#troubleshooting).
@@ -260,10 +282,10 @@ Each workflow defines its own input cards.
 | Text | Type in the box. The hint reads **Describe what you want**. |
 | Seed | With **Randomize** on, every run gets a seed of its own (**New seed every run**). Turn **Randomize** off to type a fixed seed. |
 | Model or choice | Select from the list. Model lists come from the connected backend, so they change when you switch backends. |
-| Number or toggle | Enter a number, or select the checkbox. |
-| File | Drag a texture or mesh from the Content Browser, or a file from File Explorer, onto **Drop a texture, mesh or file here**. You can also click **Use selection** (the asset selected in the Content Browser), **Viewport** (a capture of the active viewport) or **Browse...**. |
+| Number or toggle | Enter a value within the allowed range or use the checkbox. A field marked **Supplied by the graph** gets its value from a connected node. |
+| File | Drop a matching asset from the Content Browser or a file from Finder or File Explorer. You can also click **Use selection**, **Viewport** for a capture or **Browse...**. Image inputs require a texture or an image file. |
 
-If you leave a texture input empty, **Run** uses the texture selected in the Content Browser. With nothing selected, the message above **Run** says what the input needs, and nothing is sent.
+For workflow inputs that request a Content Browser selection, **Run** can use the selected texture or static mesh when the field is empty. Check the selection before sending it to a remote service. If a file moved or the form needs another value, Studio asks you to fix the input before queuing the batch.
 
 A Workflow with no inputs runs exactly as saved.
 
@@ -276,7 +298,7 @@ A Workflow with no inputs runs exactly as saved.
 | **Tileable, with a derived normal map** | On | Makes the texture tileable and adds a normal map derived from it, for the material. |
 | Content folder | `/Game/Comfy/Generated` | Where imported assets go. |
 
-**Batch** queues from 1 to 16 runs. Each run gets its own seed when the seed is random.
+**Batch** queues from 1 to 16 workflow runs, subject to the [paid batch limit](#check-costs-before-running). Each run gets its own seed when the seed is random. Studio remembers the import options you chose when starting a run. Changing the form while it runs affects the next submission.
 
 ### Watch the run
 
@@ -284,7 +306,23 @@ Each run appears in the result strip at the bottom of the main area, with a prog
 
 **Run** is unavailable while the backend can't be reached. Hover it to see **Connect a backend first. The status line at the top says what's wrong.**
 
-If a run fails, the message above **Run** reads `<Workflow name> failed:` followed by the backend's error.
+If a run fails, open **Jobs** and check whether the generation completed. You may only need to retry a download.
+
+## Recover an interrupted job
+
+Open **Jobs** in the top bar. Active and recoverable runs appear first. For Cloud, deployment and Router requests, the available buttons depend on what the server has already confirmed.
+
+| Action | When to use it |
+| --- | --- |
+| **Detach** | Stop tracking an accepted job in Unreal. The service can keep running and charging for it. |
+| **Resume** | Check the original request again after a restart, a disconnect or a failed download. Studio retrieves missing files without submitting another generation. |
+| **Cancel** | Stop local work and request cancellation where supported. The service might already have completed or charged for the job. |
+
+If you see **Cancellation unconfirmed**, choose **Resume** to find out whether the service canceled the request or finished it.
+
+If you see **Generation complete · transfer failed**, choose **Resume** first. Use the same backend profile, project and API key or signed-in Cloud workspace. For a browser-backed run, reopen Studio and wait for the account to load. After recovery, select the result and choose **Import** if you need assets.
+
+If there's no **Resume** button, check the service's own history before pressing **Run** again. A connection can drop before Unreal gets a request ID. A new run can charge you twice. Local jobs and older records without recovery information cannot be resumed here.
 
 ## Use a result
 
@@ -295,38 +333,42 @@ Click a result in the strip to preview it. For audio and meshes, look for these 
 - **Play** plays a sound or music result in the editor. Click **Stop** to stop it.
 - **Open mesh** opens a mesh result in the Static Mesh Editor.
 
-If the result isn't imported, these buttons open the file in Windows' default player or 3D viewer instead.
+Before import, these buttons can open a downloaded file in your system's default player or 3D viewer.
+
+### Choose a mesh or audio format
+
+If a model returns a mesh and a preview image, **Primary output** shows the mesh. When multiple files are available, pick a format. **Select** uses an existing file. **Download and select** retrieves another format from the original Router job, if the service still has it. This does not generate again.
+
+Each mesh gets a separate `Mesh_…` subfolder. Unreal can name embedded textures and materials after the source file, so two downloads named `output_1.glb` need separate folders to keep their materials independent.
+
+Studio can import GLB, glTF, FBX and OBJ as static meshes, and WAV, FLAC, OGG and MP3 as sound waves when supported by your Unreal installation. If you see **Download only**, use **Show file** to locate the file. A preview image is kept separate from the selected mesh or sound.
 
 The buttons under the preview work on the selected result.
 
 | Button | What it does |
 | --- | --- |
 | **Import** | Imports the result into the content folder. With **Import results when they finish** on, this already happened. |
-| **Replace on selection** | Imports the result if needed, then puts it on the actors selected in the level. A material goes on every material slot of their mesh components. A static mesh replaces the mesh on their static mesh components. |
-| **Revert** | Puts back the materials and meshes that **Replace on selection** changed. The imported assets stay in the project. |
-| **Show in Content Browser** | Imports the result if needed and selects its assets in the Content Browser. |
-| **Open in Graph** | Opens the result's Workflow in the **Graph** view. |
+| **Replace on selection** | Imports the result if needed and applies a material or static mesh to the chosen targets. |
+| **Revert** | Restores assignments from the current session where the target still matches. Imported assets stay in the project. |
+| **Show in Content Browser** | Locates existing assets for this job and selected output. If none are found, use **Import** first. |
+| **Open in Graph** | Opens the selected workflow when a graph is available. |
 
-**Replace on selection** works with materials and static meshes. For a texture result, turn on **Make a material from images** first. You can also undo a replace with `Ctrl+Z`.
+### Replace a material or mesh
 
-These results can become Unreal assets.
-
-| Result | Unreal asset |
-| --- | --- |
-| Image or texture | Texture2D |
-| Sound or music | SoundWave |
-| Mesh | StaticMesh |
+1. Select an editable mesh component in the level to target just that component, or select actors to include their eligible mesh components. For texture results, turn on **Make a material from images** first.
+2. Choose **Replace on selection** or **Apply to selection**. A single target can update immediately. For multiple components, slots or instances, check the intended rows in **Review Comfy replacement** and choose **Apply checked**. A change to an instanced component can affect all its instances.
+3. Inspect the result. Use **Revert** or Unreal's **Undo** if needed. Studio skips changed or unavailable targets to protect intervening edits.
 
 ## Find earlier runs
 
-Choose **Recents** on Home to reopen a result. Texture Generator also shows recent material thumbnails under the preview. Reopening a Text run made there restores the model, prompt, resolution, maps and Seamless setting. The saved seed opens in **Fixed** mode.
+Choose **Recents** on Home to reopen a result. Texture Generator also shows recent material thumbnails under the preview. Reopening a Text workflow restores the model, prompt, resolution, maps and Seamless setting. The saved seed opens in **Fixed** mode. Router runs only have the inputs that model used.
 
 In other Run forms, a **Project runs** button appears under **Run** after your first job. It shows how many runs the project has and when the last one ran.
 
 - Click **Project runs** to list the project's runs, newest first. Hover a run to see the inputs it used.
-- Click a run to show its result again. Its Workflow and inputs go back into the form, so you can run it again as is or with a change. Those forms keep their current seed settings.
+- Click a run to restore available inputs, including the seed actually used. Choose **New variation** on a workflow form to pick new fixed seeds while keeping the other inputs. Inspect them, then press **Run** when ready. In Streamer Mode, private inputs such as saved prompts and file paths stay hidden.
 
-The list shows the 50 most recent runs. Every run and its output files are kept in your project's `Saved/Comfy/Jobs` folder, so the list survives editor restarts. Review prompts, file paths and identifiers in job records and imported asset metadata before sharing them.
+**Project runs** shows up to 50 recent entries. Job records and downloaded files live under `Saved/Comfy/Jobs`. Studio keeps a separate record of saved imports in `Saved/Comfy/Imports` so it can find them after a restart. Opening history or locating an import creates no new assets. Review prompts, file paths and identifiers in records and asset metadata before sharing them.
 
 ## Add your own Workflow
 
@@ -368,6 +410,8 @@ The optional Comfy for Unreal extension lets workflow authors choose what Unreal
 Right-click in an Event Graph, add **Run Comfy Workflow** and select a **Workflow** asset. You can also search by name, such as **Run Text to Material**. The asset defines the input pins. Expand the arrow at the bottom for advanced inputs. **Seed** defaults to `-1` for a new seed each run.
 
 The bundled **Text to Material** asset uses MiniMax H3 at 2K with all five maps. Studio builds a separate graph for its model, resolution and map controls. Choosing 4K in Texture Generator leaves the bundled Blueprint workflow at 2K.
+
+For Router, call **Run Tatami Router** on the Comfy subsystem. Use **Text** for a prompt and seed, or supply an absolute image file path. Pass the intended Router profile and explicitly allow credit spend for an approved request. [Router inputs and limits](../TATAMI_WORKFLOWS.md#tatami-on-comfy-router).
 
 **To save a material in the editor**, use an Editor Utility Blueprint. Wire both **On Completed** and **Job** to **Create Material from Job**. Set the destination folder and material name. Handle **On Failed** separately using the job's **Error Message**.
 
@@ -456,13 +500,14 @@ Studio couldn't match a required model in the backend's catalog. Check which bac
 <details>
 <summary>A Comfy Cloud run failed after I closed Comfy Studio</summary>
 
-Runs that use your sign-in need the Comfy Studio tab open. A submitted job can keep running on Cloud. Check the history in **Graph** before trying again.
+Reopen Studio, wait for the original account and workspace, then check [Jobs > Resume](#recover-an-interrupted-job). A submitted job can keep running on Cloud. Check the history in **Graph** before starting another generation.
 
 </details>
 
 <details>
 <summary>The Graph view doesn't show ComfyUI</summary>
 
+- If Streamer Mode is on, stop screen sharing before turning it off to see the embedded page.
 - If Unreal's embedded web browser isn't available, the **Graph** view says so. Click **Open in browser** to open the same ComfyUI in your web browser.
 - Choose **Desktop** or **Comfy Cloud** to edit a graph. Router and deployment profiles have no graph editor.
 - Click **Reload** to load the page again.

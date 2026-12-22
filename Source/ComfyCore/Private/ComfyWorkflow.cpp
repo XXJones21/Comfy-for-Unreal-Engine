@@ -12,6 +12,7 @@
 #include "Serialization/JsonWriter.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Misc/FileHelper.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
 #include "Math/UnrealMathUtility.h"
@@ -19,6 +20,45 @@
 
 namespace ComfyWorkflowPrivate
 {
+	// v0.2 ships both JSON and baked .uassets with some ranges only in tooltips.
+	// Upgrade the in-memory form without dirtying packages or changing source hashes.
+	static void ApplyStarterRanges(UComfyWorkflow& Workflow)
+	{
+		if (Workflow.Group != TEXT("Starter")) return;
+		struct FRange
+		{
+			const TCHAR* NodeClass;
+			const TCHAR* Name;
+			double Min, Max, Step;
+		};
+		// Template contracts for duration and dimensions. Remaining ranges are
+		// the corresponding ComfyUI node limits.
+		static constexpr FRange Ranges[] = {
+			{TEXT("ConditioningStableAudio"), TEXT("seconds"), 1, 47, .05},
+			{TEXT("TextEncodeAceStepAudio1.5"), TEXT("seconds"), 10, 240, .05},
+			{TEXT("TextEncodeAceStepAudio1.5"), TEXT("bpm"), 10, 300, 1},
+			{TEXT("VAEDecodeHunyuan3D"), TEXT("octree_resolution"), 16, 512, 1},
+			{TEXT("ImageScaleToTotalPixels"), TEXT("megapixels"), .01, 16, .01},
+			{TEXT("ImageScaleBy"), TEXT("scale"), .01, 8, .01},
+			{TEXT("EmptyFlux2LatentImage"), TEXT("width"), 512, 2048, 1},
+			{TEXT("EmptyFlux2LatentImage"), TEXT("height"), 512, 2048, 1},
+		};
+		for (auto& Input : Workflow.Inputs)
+		{
+			if (Input.Type != EComfyInputType::Int && Input.Type != EComfyInputType::Float) continue;
+			if (Input.bHasMin || Input.bHasMax) continue; // Preserve explicitly authored limits.
+			for (const auto& Range : Ranges)
+			{
+				if (Input.Name != Range.Name || !Workflow.RequiredNodeClasses.Contains(Range.NodeClass)) continue;
+				Input.bHasMin = Input.bHasMax = true;
+				Input.Min = Range.Min;
+				Input.Max = Range.Max;
+				if (Input.Step == 0) Input.Step = Range.Step;
+				break;
+			}
+		}
+	}
+
 	/** Partner (API) node classes share these prefixes and suffixes in ComfyUI's comfy_api_nodes. */
 	static bool IsPartnerNodeClass(const FString& ClassType)
 	{
@@ -40,6 +80,64 @@ namespace ComfyWorkflowPrivate
 		return false;
 	}
 
+}
+
+void UComfyWorkflow::PostLoad()
+{
+	Super::PostLoad();
+	if (IsBuiltIn()) ComfyWorkflowPrivate::ApplyStarterRanges(*this);
+}
+
+bool ComfyWorkflowInputs::IsImage(const FComfyWorkflowInput& Input)
+{
+	return Input.Type == EComfyInputType::File && (Input.Source.Equals(TEXT("SelectedTextures"), ESearchCase::IgnoreCase)
+		|| Input.Source.Equals(TEXT("ViewportCapture"), ESearchCase::IgnoreCase)
+		|| Input.InputName.Equals(TEXT("image"), ESearchCase::IgnoreCase));
+}
+
+FString ComfyWorkflowInputs::NewSeed(const FComfyWorkflowInput& Input, const FString& Previous)
+{
+	// Bounds are doubles. Generate in the exactly representable integer range,
+	// while preserving wider explicit seed tokens in the regular binding path.
+	constexpr double Limit = 9007199254740991.;
+	const double Low = Input.bHasMin ? FMath::Max(0., Input.Min) : 0.;
+	const double High = Input.bHasMax ? FMath::Min(Limit, Input.Max) : Limit;
+	if (Low > High) return {};
+	const int64 Min = FMath::CeilToInt64(Low);
+	const int64 Max = FMath::FloorToInt64(High);
+	if (Min > Max) return {};
+	int64 Seed = Min + UComfyRuntimeLibrary::NewSeed() % (Max - Min + 1);
+	if (LexToString(Seed) == Previous) Seed = Seed == Max ? Min : Seed + 1;
+	return LexToString(Seed);
+}
+
+bool ComfyWorkflowInputs::ValidateFile(const FComfyWorkflowInput& Input, const FString& Path, FString& Error)
+{
+	if (!IsImage(Input) || Path.IsEmpty()) return true;
+	const FString Ext = FPaths::GetExtension(Path).ToLower();
+	static const TSet<FString> Images = {TEXT("png"), TEXT("jpg"), TEXT("jpeg"), TEXT("webp"),
+		TEXT("bmp"), TEXT("tif"), TEXT("tiff"), TEXT("gif")};
+	auto Reject = [&]()
+	{
+		Error = FString::Printf(TEXT("Input '%s' needs a PNG, JPEG, WebP, BMP, GIF or TIFF image."), *Input.Name);
+		return false;
+	};
+	if (!Images.Contains(Ext)) return Reject();
+	// Graph-only callers may be supplying a backend reference. RunWorkflow
+	// separately requires an actual file for every explicitly selected upload.
+	if (!FPaths::FileExists(Path)) return true;
+	TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path));
+	uint8 Header[12];
+	if (!File || File->Size() < int64(sizeof(Header)) || !File->Read(Header, sizeof(Header))) return Reject();
+	// Check the signature as well, so renaming an exported mesh cannot authorize its upload.
+	auto Starts = [&Header](const char* Magic, int32 Size) { return !FMemory::Memcmp(Header, Magic, Size); };
+	if (Ext == TEXT("png") && Starts("\x89PNG\r\n\x1a\n", 8)) return true;
+	if ((Ext == TEXT("jpg") || Ext == TEXT("jpeg")) && Starts("\xff\xd8\xff", 3)) return true;
+	if (Ext == TEXT("webp") && Starts("RIFF", 4) && !FMemory::Memcmp(Header + 8, "WEBP", 4)) return true;
+	if (Ext == TEXT("bmp") && Starts("BM", 2)) return true;
+	if ((Ext == TEXT("tif") || Ext == TEXT("tiff")) && (Starts("II*\0", 4) || Starts("MM\0*", 4))) return true;
+	if (Ext == TEXT("gif") && (Starts("GIF87a", 6) || Starts("GIF89a", 6))) return true;
+	return Reject();
 }
 
 bool FComfyBuiltInSource::Read(const FString& WorkflowPath, FString& OutError)
@@ -191,6 +289,7 @@ bool UComfyWorkflow::LoadDocument(const FString& Json, bool bDetectInterface, bo
 		if (!Pending->DisplayName.IsEmpty()) DisplayName = Pending->DisplayName;
 		Description = Pending->Description;
 		Category = Pending->Category;
+		ComfyWorkflowPrivate::ApplyStarterRanges(*this);
 	}
 	return true;
 }
@@ -261,7 +360,9 @@ FString UComfyWorkflow::GetInputSchemaJson() const
 		FString PropDescription = Input.Label;
 		if (Input.Type == EComfyInputType::File)
 		{
-			PropDescription += TEXT(". Absolute path of a local file to upload.");
+			PropDescription += ComfyWorkflowInputs::IsImage(Input)
+				? TEXT(". Absolute path to a PNG, JPEG, WebP, BMP, GIF or TIFF image.")
+				: TEXT(". Absolute path of a local file to upload.");
 		}
 		if (Input.Type == EComfyInputType::Seed)
 		{
@@ -333,6 +434,7 @@ bool UComfyWorkflow::BindInputsJson(const FString& Json, TMap<FString, FString>&
 		}
 		auto Value = ComfyInterface::Coerce(Spec, Pair.Value, OutError);
 		if (!Value) return false;
+		if (Spec.Type == EComfyInputType::File && !ComfyWorkflowInputs::ValidateFile(Spec, Value->AsString(), OutError)) return false;
 		Result.Add(Spec.Name, ComfyInterface::TextOf(Value));
 	}
 	Values = MoveTemp(Result);
@@ -406,7 +508,11 @@ TSharedPtr<FJsonObject> UComfyWorkflow::BuildGraph(const TMap<FString, FString>&
 		else if (I.Type == EComfyInputType::File)
 		{
 			// Imported paths are remote references only. Uploads are authorized solely by an explicit selection.
-			if (Given && !Given->IsEmpty()) Value = MakeShared<FJsonValueString>(*Given);
+			if (Given && !Given->IsEmpty())
+			{
+				if (!FileReferences.Contains(I.Name) && !ComfyWorkflowInputs::ValidateFile(I, *Given, OutError)) return nullptr;
+				Value = MakeShared<FJsonValueString>(*Given);
+			}
 			else if (Original->Type == EJson::String && !Original->AsString().IsEmpty()) Value = Original;
 			else if (Original->Type == EJson::Object) Value = Original;
 			else
@@ -423,7 +529,15 @@ TSharedPtr<FJsonObject> UComfyWorkflow::BuildGraph(const TMap<FString, FString>&
 			else Value = ComfyInterface::Coerce(I, Original, OutError);
 			if (!Value) return nullptr;
 			if (I.Type == EComfyInputType::Seed && (Value->IsNull() || Value->AsNumber() < 0))
-				Value = MakeShared<FJsonValueNumberString>(LexToString(UComfyRuntimeLibrary::NewSeed()));
+			{
+				const FString Seed = ComfyWorkflowInputs::NewSeed(I);
+				if (Seed.IsEmpty())
+				{
+					OutError = FString::Printf(TEXT("Input '%s' needs a fixed seed within its permitted range."), *I.Name);
+					return nullptr;
+				}
+				Value = MakeShared<FJsonValueNumberString>(Seed);
+			}
 		}
 		if (Used) Used->SetField(I.Name, Value);
 		if (I.Type == EComfyInputType::File && FileReferences.Contains(I.Name))

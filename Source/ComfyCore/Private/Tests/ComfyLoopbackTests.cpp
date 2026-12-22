@@ -81,12 +81,16 @@ bool FComfyLoopbackTest::RunTest(const FString& Parameters)
 		if (!TestNull(TEXT("No existing profile collision"), Settings->FindBackend(Name))) return false;
 	}
 	Settings->Backends.Append({Native, Denied, V2, Router, NoSpend});
+	const double OldBatchLimit = Settings->RouterBatchCreditLimit;
+	const double OldProjectLimit = Settings->RouterProjectCreditLimit;
+	Settings->RouterBatchCreditLimit = Settings->RouterProjectCreditLimit = 0;
 	const TMap<FString, FString> Values = {{TEXT("source"), Input}};
 	auto Free = Comfy->RunWorkflowChecked(Workflow, Values, Native.Name, false);
 	auto Refused = Comfy->RunWorkflowChecked(Workflow, Values, Denied.Name, false);
 	auto Paid = Comfy->RunWorkflowChecked(Workflow, Values, V2.Name, true);
 	const FString Request = TEXT(R"({"prompt":"fixture","seed":9007199254740993})");
 	auto* Routed = Comfy->RunRouterModel(TEXT("provider/model"), Request, Router.Name);
+	auto* Mixed = Comfy->RunRouterModel(TEXT("provider/mixed"), Request, Router.Name);
 	auto* Ambiguous = Comfy->RunRouterModel(TEXT("provider/failed"), Request, Router.Name);
 	// Both credit switches must be checked before uploading the selected image.
 	auto* BlockedCall = Comfy->RunTatamiRouter(false, {}, 0, Input, Router.Name, false);
@@ -95,16 +99,85 @@ bool FComfyLoopbackTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(TEXT("Refused Tatami request before submission"), Blocked && Blocked->State == EComfyJobState::Failed && Blocked->RemoteId.IsEmpty());
 	}
-	auto* FromText = Comfy->RunTatamiRouter(true, TEXT("Weathered red brick"), 9007199254740991LL, {}, Router.Name, true);
+	auto* FromText = Comfy->RunTatamiRouterWithQuote(true, TEXT("Weathered red brick"), 9007199254740991LL, {}, Router.Name, true,
+		[](const FComfyCreditQuote& Quote) { return Quote.Source == TEXT("exact") && FMath::IsNearlyEqual(Quote.MaxCredits, 19.22); });
 	auto* FromImage = Comfy->RunTatamiRouter(false, {}, 0, Input, Router.Name, true);
 	// An artist changing the asset while uploads run should not change this job.
 	Workflow->Outputs[0].Name = TEXT("after_submit");
 	const double Deadline = FPlatformTime::Seconds() + 40.;
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Names, Free, Refused, Paid, Routed, Ambiguous, FromText, FromImage, Input, Settings, Deadline]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Comfy, Names, Free, Refused, Paid, Routed, Ambiguous, FromText,
+		FromImage, Input, Settings, Deadline, OldBatchLimit, OldProjectLimit, Router, Request, Mixed, Phase = 0, Capped = (UComfyJob*)nullptr]() mutable
 	{
-		for (const auto* Job : {Free, Refused, Paid, Routed, Ambiguous, FromText, FromImage})
+		for (const auto* Job : {Free, Refused, Paid, Routed, Ambiguous, FromText, FromImage, Mixed, Capped})
 			if (Job && !Job->IsFinished() && FPlatformTime::Seconds() < Deadline) return false;
+		FString RecoveryError;
+		if (Phase == 0 && FPlatformTime::Seconds() < Deadline)
+		{
+			// Throw away all in-memory state before recovery, including cached control links.
+			const auto Reload = [this, Comfy](UComfyJob*& Current)
+			{
+				auto* Disk = UComfyJob::LoadRecord(Comfy, Current->GetOutputDirectory());
+				if (!TestNotNull(TEXT("Read checkpoint"), Disk)) return;
+				TestEqual(TEXT("Same request"), Disk->RemoteId, Current->RemoteId);
+				TestEqual(TEXT("Same idempotency key"), Disk->IdempotencyKey, Current->IdempotencyKey);
+				Comfy->Jobs.Remove(Current);
+				Comfy->Jobs.Add(Disk);
+				Current = Disk;
+			};
+			Reload(Paid);
+			Reload(FromText);
+			for (auto* Broken : {Paid, FromText})
+			{
+				TestTrue(TEXT("Only the transfer failed"), Broken->bGenerationCompleted && Broken->bTransferFailed && Broken->CanResume());
+				TestTrue(TEXT("Resume without another paid POST"), Comfy->ResumeJob(Broken, RecoveryError));
+			}
+			Reload(Mixed);
+			TestTrue(TEXT("Mesh chosen over thumbnail, alternatives deferred"), Mixed->Succeeded() && Mixed->Outputs.Num() == 4
+				&& Mixed->Outputs[0].FileName == TEXT("output.glb") && FPaths::FileExists(Mixed->Outputs[0].LocalPath)
+				&& !FPaths::FileExists(Mixed->GetOutputDirectory() / TEXT("output.stl")));
+			Mixed->StudioInputs.Add(TEXT("previous_primary"), TEXT("output.glb"));
+			Mixed->StudioInputs.Add(TEXT("primary_output"), TEXT("output.fbx"));
+			TestTrue(TEXT("Try optional format"), Comfy->ResumeJob(Mixed, RecoveryError, true));
+			++Phase;
+			return false;
+		}
+		if (Phase == 1 && FPlatformTime::Seconds() < Deadline)
+		{
+			TestTrue(TEXT("Failed optional file retains primary"), Mixed->Succeeded() && Mixed->Outputs.Num() == 4
+				&& Mixed->Outputs[0].FileName == TEXT("output.glb") && Mixed->StudioInputs.FindRef(TEXT("primary_output")) == TEXT("output.glb"));
+			Mixed->StudioInputs.Add(TEXT("previous_primary"), TEXT("output.glb"));
+			Mixed->StudioInputs.Add(TEXT("primary_output"), TEXT("output.stl"));
+			TestTrue(TEXT("Collect optional format"), Comfy->ResumeJob(Mixed, RecoveryError, true));
+			++Phase;
+			return false;
+		}
+		if (Phase == 2 && FPlatformTime::Seconds() < Deadline)
+		{
+			TestTrue(TEXT("Collected download-only mesh"), Mixed->Succeeded() && Mixed->Outputs.Num() == 4
+				&& Mixed->Outputs[0].FileName == TEXT("output.stl") && Mixed->Outputs[0].Role == TEXT("primary")
+				&& Mixed->Outputs[0].ImportRule == EComfyImportRule::None && FPaths::FileExists(Mixed->Outputs[0].LocalPath));
+			for (const TCHAR* File : {TEXT("job.json"), TEXT("result.json")})
+			{
+				FString Record;
+				TestTrue(TEXT("No signed links in mixed history"), FFileHelper::LoadFileToString(Record, *(Mixed->GetOutputDirectory() / File))
+					&& !Record.Contains(TEXT("sig=hidden-")));
+			}
+			Settings->RouterBatchCreditLimit = 19.22;
+			TestTrue(TEXT("Exact quote fits"), Comfy->CheckRouterBudget(FromText->Credits.Quote, 1, RecoveryError));
+			TestFalse(TEXT("Over-budget batch blocked"), Comfy->CheckRouterBudget(FromText->Credits.Quote, 2, RecoveryError));
+			Settings->RouterBatchCreditLimit = 19;
+			Capped = Comfy->RunRouterModel(TEXT("provider/capped"), Request, Router.Name);
+			++Phase;
+			return false;
+		}
+		Settings->RouterBatchCreditLimit = OldBatchLimit;
+		Settings->RouterProjectCreditLimit = OldProjectLimit;
 		Settings->Backends.RemoveAll([&Names](const FComfyBackendProfile& Profile) { return Names.Contains(Profile.Name); });
+		TestTrue(TEXT("Quote blocked before dispatch"), Capped && Capped->State == EComfyJobState::Failed
+			&& Capped->Credits.Quote.IsKnown() && !Capped->Credits.bSubmitted && Capped->RemoteId.IsEmpty());
+		FString Restored;
+		TestTrue(TEXT("API v2 restored the missing file"), FFileHelper::LoadFileToString(Restored, *(Paid->GetOutputDirectory() / TEXT("second.txt")))
+			&& Restored == TEXT("restored"));
 		TestTrue(TEXT("Deny unknown spend before upload"), Refused->State == EComfyJobState::Failed && Refused->RemoteId.IsEmpty());
 		TestTrue(TEXT("Router job succeeded via trusted fallback links: ") + Routed->ErrorMessage, Routed->Succeeded());
 		FComfyOutputFile Image;
@@ -121,6 +194,10 @@ bool FComfyLoopbackTest::RunTest(const FString& Parameters)
 			const FString Folder = Job->GetOutputDirectory();
 			auto* Saved = UComfyJob::LoadRecord(GetTransientPackage(), Folder);
 			if (!TestNotNull(TEXT("Read Tatami history"), Saved)) continue;
+			TestTrue(TEXT("Repeated billing headers represent one charge"), Saved->Credits.bSubmitted
+				&& FMath::IsNearlyEqual(Saved->Credits.ReportedCredits, 19.22));
+			if (bText) TestTrue(TEXT("Original quote survived recovery"), Saved->Credits.Quote.Source == TEXT("exact")
+				&& FMath::IsNearlyEqual(Saved->Credits.Quote.MaxCredits, 19.22));
 			TestEqual(TEXT("Tatami backend"), Saved->BackendKind, EComfyBackendKind::Router);
 			TestEqual(TEXT("Tatami queue id"), Saved->RemoteId, FString(bText ? TEXT("queue-text") : TEXT("queue-image")));
 			TestEqual(TEXT("Tatami model"), Saved->ModelId,

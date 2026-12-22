@@ -4,8 +4,10 @@
 #include "Algo/AllOf.h"
 #include "ComfyEditorLibrary.h"
 #include "ComfyEditorStyle.h"
+#include "ComfyPrivacy.h"
 #include "ComfyRuntimeLibrary.h"
 #include "ComfySubsystem.h"
+#include "SComfyJobs.h"
 #include "ComfyTatamiRouter.h"
 #include "ComfyTextureEnhance.h"
 #include "ComfyTextureState.h"
@@ -178,7 +180,7 @@ void SComfyRunView::SwitchTextureMode(bool bText)
 	SetStatus(LOCTEXT("MissingForm","The built-in Tatami template is missing."), true);
 }
 
-static void RestoreTextureDraft(FComfyTextureState& G, const UComfyJob& Job)
+static void RestoreTextureDraft(FComfyTextureState& G, const UComfyJob& Job, bool bPrivate)
 {
 	const auto& Fields = Job.StudioInputs;
 	if (Fields.FindRef(TEXT("generator")) == TEXT("1"))
@@ -193,7 +195,7 @@ static void RestoreTextureDraft(FComfyTextureState& G, const UComfyJob& Job)
 		{
 			G.Draft.ModelId = Fields.FindRef(TEXT("model"));
 			G.Draft.b4K = Fields.FindRef(TEXT("size")) == TEXT("4k");
-			G.Draft.Prompt = Fields.FindRef(TEXT("prompt"));
+			G.Draft.Prompt = bPrivate ? FString() : Fields.FindRef(TEXT("prompt"));
 			G.Seed = Fields.FindRef(TEXT("seed"));
 			G.SeedMode = TEXT("Fixed");
 		}
@@ -201,25 +203,34 @@ static void RestoreTextureDraft(FComfyTextureState& G, const UComfyJob& Job)
 	else if (G.bText)
 	{
 		G.Draft = FComfyTextureRecipe();
-		G.Draft.Prompt = Job.Inputs.FindRef(TEXT("prompt"));
+		G.Draft.Prompt = bPrivate ? FString() : Job.Inputs.FindRef(TEXT("prompt"));
 		G.Seed = Job.Inputs.FindRef(TEXT("seed"));
 		G.SeedMode = G.Seed.IsEmpty() ? TEXT("Random") : TEXT("Fixed");
 	}
 	if (!G.bText)
 	{
-		const FString File = Job.Inputs.FindRef(TEXT("image"));
-		G.Image = FPaths::FileExists(File) ? File : FString();
+		const FString File = bPrivate ? FString() : Job.Inputs.FindRef(TEXT("image"));
+		G.Image = !File.IsEmpty() && FPaths::FileExists(File) ? File : FString();
 	}
 }
 
 void SComfyRunView::RestoreTextureInputs(const UComfyJob& Job)
 {
-	RestoreTextureDraft(*Generator, Job);
+	const bool bPrivate = ComfyPrivacy::Enabled();
+	RestoreTextureDraft(*Generator, Job, bPrivate);
+	if (bPrivate)
+	{
+		Generator->Draft.Prompt.Reset();
+		Generator->Image.Reset();
+		InputValues.Remove(TEXT("prompt"));
+		InputValues.Remove(TEXT("image"));
+	}
 	if (!Generator->bText) InputValues.Add(TEXT("image"),Generator->Image);
 }
 
 void SComfyRunView::OpenTextureGraph()
 {
+	if (ComfyPrivacy::Enabled()) return;
 	const UComfyJob* Job = SelectedJob.Get();
 	if (Job && ComfyTatamiRouter::IsModel(Job->ModelId)) return;
 	UComfyWorkflow* Base = FindWorkflowFor(Job);
@@ -234,7 +245,7 @@ void SComfyRunView::OpenTextureGraph()
 	// Use the selected result, even if the user has edited the form or switched modes.
 	FComfyTextureState Saved;
 	Saved.bText = TatamiId(Base).EndsWith(TEXT("t2mat"));
-	RestoreTextureDraft(Saved, *Job);
+	RestoreTextureDraft(Saved, *Job, false);
 	LexTryParseString(Saved.Draft.Seed,*Saved.Seed);
 	FString Error;
 	UComfyWorkflow* Original = Job->Workflow.Get();
@@ -287,7 +298,14 @@ void SComfyRunView::RunTexture()
 		if (!Comfy) return;
 		SetStatus({}, false);
 		if (!G.bText) G.Image = InputValues.FindRef(TEXT("image"));
-		WatchJob(Comfy->RunTatamiRouter(G.bText, G.Draft.Prompt, G.Draft.Seed, G.Image, Comfy->GetActiveBackend(), true), true);
+		const FName Router = Comfy->GetActiveBackend();
+		WatchJob(Comfy->RunTatamiRouterWithQuote(G.bText, G.Draft.Prompt, G.Draft.Seed, G.Image, Router, true,
+			[Router, bText = G.bText, Owner = TWeakPtr<SComfyRunView>(SharedThis(this))](const FComfyCreditQuote& Quote)
+			{
+				if (!Owner.IsValid()) return false;
+				return ComfyJobs::ConfirmSpend(Router, bText ? LOCTEXT("QuoteText", "Tatami · Text to Material")
+					: LOCTEXT("QuoteImage", "Tatami · Image to Material"), Quote.Describe());
+			}), true);
 		return;
 	}
 	FString Error;
@@ -310,7 +328,10 @@ void SComfyRunView::EnhanceTexturePrompt()
 	const FString Original = Generator->Draft.Prompt;
 	UComfyWorkflow* Workflow = ComfyTextureEnhance::Build(Original, Error);
 	if (!Workflow) { SetStatus(FText::FromString(Error),true); return; }
-	UComfyJob* Job = Comfy->RunWorkflow(Workflow, {}, NAME_None);
+	const FName Payer = Comfy->GetActiveBackend();
+	if (Comfy->SpendsCredits(Payer, Workflow) &&
+		!ComfyJobs::ConfirmSpend(Payer, LOCTEXT("ConfirmEnhance", "Enhance prompt"), TEXT("Workflow cost unknown"))) return;
+	UComfyJob* Job = Comfy->RunWorkflow(Workflow, {}, Payer);
 	if (!Job) return;
 	Generator->Enhancing = Job;
 	SetStatus(LOCTEXT("Enhancing","Enhancing prompt…"),false);
@@ -403,7 +424,9 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 			})]];
 		Form->AddSlot().AutoHeight().Padding(0,14,0,6)
 		[SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().VAlign(VAlign_Center)[Label(LOCTEXT("Prompt","Prompt"),"Comfy.Text.Title")]
+		+ SHorizontalBox::Slot().VAlign(VAlign_Center)
+		[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Title").AutoWrapText(true)
+			.Text_Lambda([](){ return ComfyPrivacy::Enabled() ? LOCTEXT("LivePrompt","Prompt · visible on stream") : LOCTEXT("Prompt","Prompt"); })]
 		+ SHorizontalBox::Slot().AutoWidth()
 		[SNew(SButton).Visibility_Static(&WorkflowControls).ButtonStyle(&Theme(),"Comfy.Home.Nav").ContentPadding(FMargin(8,5))
 			.ToolTipText(LOCTEXT("EnhanceTip","Rewrite the description with Qwen 3.5 on the selected backend. Cloud uses credits."))
@@ -493,14 +516,15 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 	[SNew(SBox).MaxDesiredHeight(90).Visibility_Lambda([this](){ return Status.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
 		[SNew(SScrollBox)+ SScrollBox::Slot()[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Muted")
 			.AutoWrapText(true).ColorAndOpacity_Lambda([this](){ return bStatusIsError ? FSlateColor(FLinearColor(1,.38f,.24f)) : FSlateColor::UseForeground(); })
-			.Text_Lambda([this](){ return Status; }).ToolTipText_Lambda([this](){ return Status; })]]]
+			.Text_Lambda([this](){ return ComfyPrivacy::Status(Status,bStatusIsError); })
+			.ToolTipText_Lambda([this](){ return ComfyPrivacy::Status(Status,bStatusIsError); })]]]
 	+ SVerticalBox::Slot().AutoHeight()
 	[SNew(STextBlock).TextStyle(&Theme(),"Comfy.Text.Muted").AutoWrapText(true)
 		.Text_Lambda([this]()
 		{
 			const auto* Comfy = UComfySubsystem::Get();
 			if (!Comfy || !ActiveStatus.IsSet() || ActiveStatus->Backend != Comfy->GetActiveBackend()) return FText::GetEmpty();
-			if (!ActiveStatus->bReachable) return FText::FromString(ActiveStatus->Summary);
+			if (!ActiveStatus->bReachable) return ComfyPrivacy::Mask(FText::FromString(ActiveStatus->Summary), LOCTEXT("Offline", "Not connected. Check Connections."));
 			if (ActiveStatus->bApiKeyRefused) return LOCTEXT("BrowserFallback","Using Cloud sign-in because the key was refused");
 			switch (ActiveStatus->KeySource)
 			{
@@ -521,7 +545,8 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		{
 			auto* Comfy = UComfySubsystem::Get();
 			if (!Comfy) return FText::GetEmpty();
-			return Hosted() ? FText::Format(LOCTEXT("UsingCredits","{0} · uses credits"),FText::FromName(Comfy->GetActiveBackend())) : FText::FromName(Comfy->GetActiveBackend());
+			const FText BackendName = ComfyPrivacy::Backend(Comfy->GetActiveBackend());
+			return Hosted() ? FText::Format(LOCTEXT("UsingCredits","{0} · uses credits"), BackendName) : BackendName;
 		})]]]
 	+ SVerticalBox::Slot().AutoHeight()
 	[SNew(SButton).ButtonStyle(&Theme(),"Comfy.Home.Action").HAlign(HAlign_Center).ContentPadding(FMargin(8,12))
@@ -540,7 +565,7 @@ TSharedRef<SWidget> SComfyRunView::TextureControls()
 		})
 		.OnClicked_Lambda([this]()
 		{
-			if (auto* Job = Generator->Busy()) Job->Cancel();
+			if (auto* Job = Generator->Busy()) ComfyJobs::CancelWithConfirmation(Job);
 			else RunTexture();
 			return FReply::Handled();
 		})
@@ -647,8 +672,7 @@ TSharedRef<SWidget> SComfyRunView::TextureStage()
 	+ SHorizontalBox::Slot().AutoWidth()[Action(LOCTEXT("Apply","Apply to selection"), [this](){ OnReplace(); },"Comfy.Home.Nav")]
 	+ SHorizontalBox::Slot().AutoWidth()[SNew(SBox).Visibility_Lambda([this](){ return SelectedJob.IsValid() && Replacements.Contains(SelectedJob->JobId) ? EVisibility::Visible : EVisibility::Collapsed; })
 		[Action(LOCTEXT("Revert","Revert"), [this](){ OnRevert(); },"Comfy.Home.Nav")]]
-	+ SHorizontalBox::Slot().AutoWidth()[SNew(SBox).Visibility_Lambda([this](){ return SelectedJob.IsValid() && ImportedAssets.Contains(SelectedJob->JobId) ? EVisibility::Visible : EVisibility::Collapsed; })
-		[Action(LOCTEXT("Browse","Show assets"), [this](){ OnShowInContentBrowser(); },"Comfy.Home.Nav")]]]]];
+	+ SHorizontalBox::Slot().AutoWidth()[Action(LOCTEXT("Browse","Show assets"), [this](){ OnShowInContentBrowser(); },"Comfy.Home.Nav")]]]];
 }
 
 void SComfyRunView::RefreshTextureResult()
@@ -684,7 +708,10 @@ void SComfyRunView::RefreshTextureResult()
 		const TWeakObjectPtr<UComfyJob> Weak(Recent);
 		G.History->AddSlot().AutoWidth().Padding(0,0,6,0)
 		[SNew(SButton).ButtonStyle(&Theme(),Job == Recent ? "Comfy.Home.Action" : "Comfy.Home.Nav").ContentPadding(2)
-			.ToolTipText(FText::FromString(Recent->Title + TEXT(" · ") + Recent->CreatedAt.ToString()))
+			.ToolTipText_Lambda([Weak]() {
+				return ComfyPrivacy::Enabled() || !Weak.IsValid() ? LOCTEXT("HistoryPrivate","Material preview") :
+					FText::FromString(Weak->Title + TEXT(" · ") + Weak->CreatedAt.ToString());
+			})
 			.OnClicked_Lambda([this,Weak](){ if (Weak.IsValid()) OpenRun(Weak.Get()); return FReply::Handled(); })
 			[SNew(SBox).WidthOverride(52).HeightOverride(52)
 			[SNew(SImage).Image_Lambda([this,Weak](){ return GetJobBrush(Weak.Get(),TEXT("basecolor"),true); })]]];
@@ -729,7 +756,7 @@ TSharedRef<SWidget> SComfyRunView::TextureTools()
 	auto Actions = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[SNew(SBox).Visibility_Lambda([this](){
-			return SelectedJob.IsValid() && ComfyTatamiRouter::IsModel(SelectedJob->ModelId) ? EVisibility::Collapsed : WorkflowControls();
+			return ComfyPrivacy::Enabled() || (SelectedJob.IsValid() && ComfyTatamiRouter::IsModel(SelectedJob->ModelId)) ? EVisibility::Collapsed : WorkflowControls();
 		})[Action(LOCTEXT("OpenGraph","Open in ComfyUI"),[this]()
 		{
 			OpenTextureGraph();

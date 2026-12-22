@@ -1,6 +1,10 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "ComfyEditorLibrary.h"
+#include "ComfyReplacement.h"
+#include "ComfyImportHistory.h"
+#include "ComfyOutputs.h"
+#include "ComfyPrivacyFilter.h"
 #include "ComfyTatamiRouter.h"
 #include "ComfyEditorModule.h"
 #include "ComfyTatamiGraph.h"
@@ -18,9 +22,7 @@
 #include "AssetImportTask.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
-#include "Components/MeshComponent.h"
 #include "Editor.h"
-#include "Engine/Selection.h"
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
 #include "Engine/StaticMesh.h"
@@ -58,7 +60,6 @@
 #include "Serialization/JsonSerializer.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
-#include "ScopedTransaction.h"
 #include "UObject/Package.h"
 
 #define LOCTEXT_NAMESPACE "ComfyEditor"
@@ -116,7 +117,11 @@ namespace ComfyEditorPrivate
 		Record->JobId = Job->JobId;
 		Record->RemoteId = Job->RemoteId;
 		Record->OutputName = OutputName;
-		Record->Inputs = Job->Inputs;
+		for (const auto& Field : Job->Inputs)
+		{
+			if (!ComfyPrivacyFilter::SensitiveName(Field.Key) && ComfyPrivacyFilter::SafeText(Field.Key) == Field.Key)
+				Record->Inputs.Add(Field.Key, ComfyPrivacyFilter::SafeText(Field.Value));
+		}
 		Record->CreatedAt = Job->FinishedAt;
 		Owner->AddAssetUserData(Record);
 		Asset->MarkPackageDirty();
@@ -348,6 +353,12 @@ UComfyWorkflow* UComfyEditorLibrary::FindWorkflow(const FString& NameOrPath)
 	return nullptr;
 }
 
+FString UComfyEditorLibrary::SuggestOutputAssetName(const FString& JobId, const FString& Title, const FString& OutputName,
+	const FString& FileName, EComfyImportRule Rule)
+{
+	return ComfyEditorPrivate::PrefixFor(Rule) + ComfyImportHistory::Stem(JobId, Title + TEXT("_") + FPaths::GetBaseFilename(FileName), OutputName);
+}
+
 TArray<UObject*> UComfyEditorLibrary::ImportFile(const FString& FilePath, const FString& DestinationPath, const FString& AssetName, EComfyImportRule Rule, bool bSave)
 {
 	using namespace ComfyEditorPrivate;
@@ -357,19 +368,42 @@ TArray<UObject*> UComfyEditorLibrary::ImportFile(const FString& FilePath, const 
 		return {};
 	}
 
+	FString Folder = ResolveDestination(DestinationPath);
+	const FString Base = AssetName.IsEmpty() ? MakeAssetName(PrefixFor(Rule), FPaths::GetBaseFilename(FilePath)) : AssetName;
+	const bool bMesh = Rule == EComfyImportRule::StaticMesh ||
+		(Rule == EComfyImportRule::Auto && ComfyTypes::KindFromFileName(FilePath) == EComfyOutputKind::Mesh);
+	if (bMesh)
+	{
+		Folder = ComfyImportHistory::MeshDestination(Folder, Base);
+		if (Folder.IsEmpty())
+		{
+			UE_LOG(LogComfy, Warning, TEXT("Could not allocate a separate import folder for this mesh."));
+			return {};
+		}
+	}
+	IAssetTools& Tools = FAssetToolsModule::GetModule().Get();
+	FString PackageName, Unique;
+	Tools.CreateUniqueAssetName(Folder / Base, TEXT(""), PackageName, Unique);
+	// A user package may already be loaded or on disk while its registry entry is still missing.
+	if (FindPackage(nullptr, *PackageName) || FPackageName::DoesPackageExist(PackageName))
+	{
+		UE_LOG(LogComfy, Warning, TEXT("An asset already occupies %s. Choose another name."), *PackageName);
+		return {};
+	}
 	UAssetImportTask* Task = NewObject<UAssetImportTask>();
 	Task->Filename = FilePath;
-	Task->DestinationPath = ResolveDestination(DestinationPath);
-	Task->DestinationName = AssetName;
+	Task->DestinationPath = FPackageName::GetLongPackagePath(PackageName);
+	Task->DestinationName = Unique;
 	Task->bAutomated = true;
-	Task->bReplaceExisting = true;
+	Task->bReplaceExisting = false;
 	Task->bSave = false;
-	FAssetToolsModule::GetModule().Get().ImportAssetTasks({ Task });
+	Tools.ImportAssetTasks({ Task });
 
 	TArray<UObject*> Objects = Task->GetObjects();
 	for (UObject* Object : Objects)
 	{
-		ApplyTextureRule(Cast<UTexture>(Object), Rule);
+		// Interchange assigns normal and mask compression for textures embedded in a mesh.
+		if (!bMesh) ApplyTextureRule(Cast<UTexture>(Object), Rule);
 	}
 	if (Objects.Num() == 0)
 	{
@@ -633,6 +667,7 @@ namespace ComfyEditorPrivate
 	static TArray<UObject*> ImportTatami(UComfyJob* Job, const FString& DestinationPath, const FString& MaterialName,
 		const FComfyMaterialOptions* Options, FString& OutError, bool bSave, const TSet<FString>* SelectedOutputs = nullptr)
 	{
+		const FComfyReplacement Targets = Options && Options->bAssignToSelection ? FComfyReplacement::Capture() : FComfyReplacement();
 		OutError.Reset();
 		if (!Job || !Job->Succeeded())
 		{
@@ -806,7 +841,8 @@ namespace ComfyEditorPrivate
 			OutError = TEXT("Tatami assets were created but could not all be saved. Check the Output Log and save the remaining assets.");
 			return {};
 		}
-		if (Instance && Options->bAssignToSelection) UComfyEditorLibrary::AssignMaterialToSelectedActors(Instance);
+		if (bSave) ComfyImportHistory::Record(Job, Created);
+		if (Instance && Options && Options->bAssignToSelection) Targets.Apply(Instance);
 		return Created;
 	}
 }
@@ -861,24 +897,24 @@ TArray<UObject*> UComfyEditorLibrary::ImportJobOutputs(UComfyJob* Job, const FSt
 		return Imported;
 	}
 
-	const FString ShortId = Job->JobId.Left(6);
 	for (const FComfyOutputFile& File : Job->Outputs)
 	{
+		if (!ComfyOutputs::ShouldImport(Job, File)) continue;
 		const EComfyImportRule Rule = ResolveRule(File);
 		if (Rule == EComfyImportRule::None)
 		{
 			continue;
 		}
-		const FString Name = MakeAssetName(PrefixFor(Rule), FString::Printf(TEXT("%s_%s_%s_%s"), *Job->Title, *File.Name, *FPaths::GetBaseFilename(File.FileName), *ShortId));
+		const FString Name = SuggestOutputAssetName(Job->JobId, Job->Title, File.Name, File.FileName, Rule);
 		for (UObject* Object : ImportFile(File.LocalPath, DestinationPath, Name, Rule, false))
 		{
 			AttachProvenance(Object, Job, File.Name);
 			Imported.Add(Object);
 		}
 	}
-	if (bSave)
+	if (bSave && SavePackagesOf(Imported))
 	{
-		SavePackagesOf(Imported);
+		ComfyImportHistory::Record(Job, Imported);
 	}
 	return Imported;
 }
@@ -984,11 +1020,12 @@ UMaterialInstanceConstant* UComfyEditorLibrary::CreateMaterialFromJob(UComfyJob*
 		return Assets.IsEmpty() ? nullptr : Cast<UMaterialInstanceConstant>(Assets[0]);
 	}
 
+	const FComfyReplacement Targets = Options.bAssignToSelection ? FComfyReplacement::Capture() : FComfyReplacement();
 	const FComfyOutputFile* Color = nullptr;
 	const FComfyOutputFile* NormalOutput = nullptr;
 	for (const FComfyOutputFile& File : Job->Outputs)
 	{
-		if (File.Kind != EComfyOutputKind::Image)
+		if (File.Kind != EComfyOutputKind::Image || !ComfyOutputs::ShouldImport(Job, File))
 		{
 			continue;
 		}
@@ -1008,7 +1045,7 @@ UMaterialInstanceConstant* UComfyEditorLibrary::CreateMaterialFromJob(UComfyJob*
 		return nullptr;
 	}
 
-	const FString BaseName = MaterialName.IsEmpty() ? FString::Printf(TEXT("%s_%s"), *Job->Title, *Job->JobId.Left(6)) : MaterialName;
+	const FString BaseName = MaterialName.IsEmpty() ? ComfyImportHistory::Stem(Job->JobId, Job->Title, {}) : MakeAssetName({}, MaterialName);
 	const FString WorkFolder = Job->GetOutputDirectory();
 
 	FString ColorPath = Color->LocalPath;
@@ -1032,13 +1069,14 @@ UMaterialInstanceConstant* UComfyEditorLibrary::CreateMaterialFromJob(UComfyJob*
 	}
 
 	TArray<UObject*> Created;
-	UTexture* BaseTexture = FirstTexture(ImportFile(ColorPath, DestinationPath, MakeAssetName(TEXT("T_"), BaseName + TEXT("_D")), EComfyImportRule::Texture, false));
-	UTexture* NormalTexture = NormalPath.IsEmpty() ? nullptr : FirstTexture(ImportFile(NormalPath, DestinationPath, MakeAssetName(TEXT("T_"), BaseName + TEXT("_N")), EComfyImportRule::NormalMap, false));
-	if (BaseTexture)
-	{
-		AttachProvenance(BaseTexture, Job, Color->Name);
-		Created.Add(BaseTexture);
-	}
+	const FString& Description = MaterialName.IsEmpty() ? Job->Title : MaterialName;
+	const FString DiffuseName = TEXT("T_") + ComfyImportHistory::Stem(Job->JobId, Description, TEXT("D"));
+	const FString NormalName = TEXT("T_") + ComfyImportHistory::Stem(Job->JobId, Description, TEXT("N"));
+	UTexture* BaseTexture = FirstTexture(ImportFile(ColorPath, DestinationPath, DiffuseName, EComfyImportRule::Texture, false));
+	if (!BaseTexture) return nullptr;
+	UTexture* NormalTexture = NormalPath.IsEmpty() ? nullptr : FirstTexture(ImportFile(NormalPath, DestinationPath, NormalName, EComfyImportRule::NormalMap, false));
+	AttachProvenance(BaseTexture, Job, Color->Name);
+	Created.Add(BaseTexture);
 	if (NormalTexture)
 	{
 		AttachProvenance(NormalTexture, Job, NormalOutput ? NormalOutput->Name : FString(TEXT("derived_normal")));
@@ -1052,42 +1090,16 @@ UMaterialInstanceConstant* UComfyEditorLibrary::CreateMaterialFromJob(UComfyJob*
 		Created.Add(Instance);
 		if (Options.bAssignToSelection)
 		{
-			AssignMaterialToSelectedActors(Instance);
+			Targets.Apply(Instance);
 		}
 	}
-	SavePackagesOf(Created);
+	if (SavePackagesOf(Created)) ComfyImportHistory::Record(Job, Created);
 	return Instance;
 }
 
 int32 UComfyEditorLibrary::AssignMaterialToSelectedActors(UMaterialInterface* Material)
 {
-	if (!Material || !GEditor)
-	{
-		return 0;
-	}
-
-	const FScopedTransaction Transaction(LOCTEXT("AssignMaterial", "Assign Comfy Material"));
-	int32 Changed = 0;
-	for (FSelectionIterator It(GEditor->GetSelectedActorIterator()); It; ++It)
-	{
-		AActor* Actor = Cast<AActor>(*It);
-		if (!Actor)
-		{
-			continue;
-		}
-		TInlineComponentArray<UMeshComponent*> Components(Actor);
-		for (UMeshComponent* Component : Components)
-		{
-			const int32 Slots = FMath::Max(1, Component->GetNumMaterials());
-			Component->Modify();
-			for (int32 Slot = 0; Slot < Slots; ++Slot)
-			{
-				Component->SetMaterial(Slot, Material);
-			}
-			++Changed;
-		}
-	}
-	return Changed;
+	return Material ? FComfyReplacement::Capture().Apply(Material).Components : 0;
 }
 
 UComfyProvenanceUserData* UComfyEditorLibrary::GetProvenance(UObject* Asset)

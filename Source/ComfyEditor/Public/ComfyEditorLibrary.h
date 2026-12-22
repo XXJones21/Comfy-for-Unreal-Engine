@@ -37,7 +37,7 @@ struct COMFYEDITOR_API FComfyMaterialOptions
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy", meta = (ClampMin = "0.01"))
 	float Tiling = 1.f;
 
-	/** Put the material on every mesh slot of the actors selected in the level. */
+	/** Apply to selected meshes. Review multiple targets or slots before changes. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Comfy")
 	bool bAssignToSelection = false;
 };
@@ -76,7 +76,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Editor")
 	static TArray<UObject*> ImportJobOutputs(UComfyJob* Job, const FString& DestinationPath, bool bSave = true);
 
-	/** Import one file with an explicit rule. */
+	/** Suggested name before Unreal checks for existing packages. Does not load or create assets. */
+	UFUNCTION(BlueprintPure, Category = "Comfy|Editor")
+	static FString SuggestOutputAssetName(const FString& JobId, const FString& Title, const FString& OutputName,
+		const FString& FileName, EComfyImportRule Rule);
+
+	/** Import one file as a new asset. To update a specific asset, use Reimport in the Content Browser. */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Editor")
 	static TArray<UObject*> ImportFile(const FString& FilePath, const FString& DestinationPath, const FString& AssetName, EComfyImportRule Rule, bool bSave = true);
 
@@ -112,7 +117,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Editor")
 	static UMaterialInstanceConstant* CreatePBRMaterialInstance(const FString& DestinationPath, const FString& MaterialName, UTexture* BaseColor, UTexture* Normal, float Roughness = 0.6f, float Tiling = 1.f);
 
-	/** Assign a material to every slot of the selected actors' meshes. Returns how many components changed. Undoable. */
+	/** Assign to selected mesh components or actors. Multiple slots require interactive review. Returns components changed. Undoable. */
 	UFUNCTION(BlueprintCallable, Category = "Comfy|Editor")
 	static int32 AssignMaterialToSelectedActors(UMaterialInterface* Material);
 

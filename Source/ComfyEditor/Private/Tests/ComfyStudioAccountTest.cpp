@@ -56,6 +56,10 @@ bool FComfyStudioAccountTest::RunTest(const FString& Parameters)
 	Report(TEXT(R"({"signedIn":true,"canSignOut":true})"));
 	TestFalse(TEXT("Unconfirmed session cannot authorize actions"), State.Allows(TEXT("")));
 	TestTrue(TEXT("Accept signed-in account"), Report(Initial));
+	TestEqual(TEXT("Account carries the workspace identity"), User.WorkspaceId, FString(TEXT("a")));
+	FComfyCloudAccount Other = User;
+	Other.WorkspaceId = TEXT("other");
+	TestTrue(TEXT("Different workspaces may have the same display name"), User != Other);
 	TestEqual(TEXT("Valid unique memberships only"), State.Workspaces.Num(), 2);
 	TestTrue(TEXT("Zero balance is known"), State.bHasCredits && User.Credits == 0);
 	TestTrue(TEXT("Logout supported"), State.Allows(TEXT("")));

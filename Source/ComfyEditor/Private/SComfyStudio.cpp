@@ -1,7 +1,10 @@
 // Copyright Comfy Org. All Rights Reserved.
 
 #include "SComfyStudio.h"
+#include "SComfyJobs.h"
+#include "Widgets/Input/SComboButton.h"
 #include "ComfyEditorStyle.h"
+#include "ComfyPrivacy.h"
 #include "ComfyJob.h"
 #include "ComfyStudioAccount.h"
 #include "ComfySubsystem.h"
@@ -11,10 +14,12 @@
 #include "SComfyRunView.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SSegmentedControl.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
@@ -60,11 +65,17 @@ EVisibility SComfyStudio::GetToolbarVisibility() const
 void SComfyStudio::OpenInGraph(const UComfyWorkflow* Workflow)
 {
 	ShowView(TEXT("Graph"));
+	if (ComfyPrivacy::Enabled()) return;
 	(IsCloudActive() ? CloudGraph : Graph)->OpenWorkflow(Workflow);
 }
 
 void SComfyStudio::OpenTemplate(const FString& TemplateId)
 {
+	if (ComfyPrivacy::Enabled())
+	{
+		ShowView(TEXT("Graph"));
+		return;
+	}
 	const UComfySubsystem* Comfy = UComfySubsystem::Get();
 	FComfyBackendProfile Profile;
 	if (!Comfy || !Comfy->GetBackendProfile(NAME_None, Profile) ||
@@ -92,12 +103,12 @@ void SComfyStudio::Construct(const FArguments& InArgs)
 			SNew(SVerticalBox)
 			+ SVerticalBox::Slot().AutoHeight()
 			[
-				SNew(SBox).Visibility_Lambda([this]() { return bAccountView ? EVisibility::Collapsed : EVisibility::Visible; })
+				SNew(SBox).Visibility_Lambda([this]() { return bAccountView && !ComfyPrivacy::Enabled() ? EVisibility::Collapsed : EVisibility::Visible; })
 				[BuildStatusLine()]
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[
-				SNew(SHorizontalBox).Visibility_Lambda([this]() { return bAccountView ? EVisibility::Visible : EVisibility::Collapsed; })
+				SNew(SHorizontalBox).Visibility_Lambda([this]() { return bAccountView && !ComfyPrivacy::Enabled() ? EVisibility::Visible : EVisibility::Collapsed; })
 				+ SHorizontalBox::Slot().AutoWidth().Padding(10,6)
 				[
 					SNew(SButton).ButtonStyle(&Style, "Comfy.Button")
@@ -201,7 +212,7 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 				[
 					SAssignNew(BackendCombo, SComboBox<TSharedPtr<FName>>)
 					.OptionsSource(&BackendOptions)
-					.OnGenerateWidget_Lambda([](TSharedPtr<FName> Item) { return SNew(STextBlock).Text(FText::FromName(Item.IsValid() ? *Item : NAME_None)); })
+					.OnGenerateWidget_Lambda([](TSharedPtr<FName> Item) { return SNew(STextBlock).Text(ComfyPrivacy::Backend(Item.IsValid() ? *Item : NAME_None)); })
 					.OnSelectionChanged_Lambda([this](TSharedPtr<FName> Item, ESelectInfo::Type Type)
 					{
 						if (Item.IsValid() && Type != ESelectInfo::Direct)
@@ -213,7 +224,7 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 						SNew(STextBlock).Text_Lambda([]()
 						{
 							const UComfySubsystem* Comfy = UComfySubsystem::Get();
-							return Comfy ? FText::FromName(Comfy->GetActiveBackend()) : FText::GetEmpty();
+							return Comfy ? ComfyPrivacy::Backend(Comfy->GetActiveBackend()) : FText::GetEmpty();
 						})
 					]
 				]
@@ -231,6 +242,7 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 				.ToolTipText_Lambda([this]()
 				{
 					// The whole line, which the panel may cut short, and the backend's own words.
+					if (ComfyPrivacy::Enabled()) return GetStatusText();
 					const UComfySubsystem* Comfy = UComfySubsystem::Get();
 					const FString Detail = Comfy ? Comfy->GetLastStatus(Comfy->GetActiveBackend()).Detail : FString();
 					return Detail.IsEmpty() ? GetStatusText() : FText::Format(LOCTEXT("StatusTooltip", "{0}\n\n{1}"), GetStatusText(), FText::FromString(Detail));
@@ -238,10 +250,35 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 			]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0)
 			[
-				SNew(STextBlock)
-				.TextStyle(&Style, "Comfy.Text.Muted")
-				.Text_Lambda([this]() { return FText::Format(LOCTEXT("Queue", "{0} running"), FText::AsNumber(GetActiveJobCount())); })
-				.Visibility_Lambda([this]() { return GetActiveJobCount() > 0 ? EVisibility::Visible : EVisibility::Collapsed; })
+				SNew(SCheckBox)
+				.IsChecked_Lambda([]() { return ComfyPrivacy::Enabled() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+				.ToolTipText(LOCTEXT("PrivacyTip", "Hide account and workspace details, history inputs, paths, diagnostics and embedded web pages. Live prompts and previews stay visible."))
+				.OnCheckStateChanged_Lambda([](ECheckBoxState State)
+				{
+					UComfyUserSettings* Settings = GetMutableDefault<UComfyUserSettings>();
+					Settings->bStreamerMode = State == ECheckBoxState::Checked;
+					Settings->SaveConfig();
+				})
+				[SNew(STextBlock).TextStyle(&Style, "Comfy.Text").Text(LOCTEXT("Privacy", "Streamer Mode"))]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SComboButton).ButtonStyle(&Style, "Comfy.Button")
+				.ToolTipText(LOCTEXT("ConnectionsTip", "See each backend’s last check and credential source."))
+				.OnGetMenuContent(this, &SComfyStudio::BuildConnections)
+				.ButtonContent()[SNew(STextBlock).TextStyle(&Style, "Comfy.Text").Text(LOCTEXT("Connections", "Connections"))]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8, 0)
+			[
+				SNew(SComboButton)
+				.ButtonStyle(&Style, "Comfy.Button")
+				.OnGetMenuContent_Lambda([](){ return SNew(SComfyJobs); })
+				.ButtonContent()
+				[SNew(STextBlock).TextStyle(&Style, "Comfy.Text").Text_Lambda([this]()
+				{
+					const int32 Count = GetActiveJobCount();
+					return Count > 0 ? FText::Format(LOCTEXT("JobsRunning", "Jobs · {0} running"), FText::AsNumber(Count)) : LOCTEXT("Jobs", "Jobs");
+				})]
 			]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0)
 			[
@@ -271,6 +308,95 @@ TSharedRef<SWidget> SComfyStudio::BuildStatusLine()
 				]
 			]
 		];
+}
+
+void SComfyStudio::UpdateConnection(FName Name, bool bChecking)
+{
+	const auto Row = ConnectionRows.FindRef(Name);
+	const auto* Comfy = UComfySubsystem::Get();
+	if (!Row || !Comfy) return;
+	FComfyBackendProfile Profile;
+	if (Name.IsNone() || !Comfy->GetBackendProfile(Name, Profile))
+	{
+		*Row = { FComfyConnectionInfo::EState::Invalid, LOCTEXT("Invalid", "Invalid profile"), LOCTEXT("Review", "Review Project Settings") };
+		return;
+	}
+	FComfyBackendStatus Report = Comfy->GetLastStatus(Name);
+	Report.KeySource = Comfy->GetApiKeySource(Profile, Report.KeySourceName);
+	Report.bApiKeyRefused = Comfy->IsApiKeyRefused(Profile);
+	*Row = FComfyConnectionInfo::Describe(Profile, Report, Comfy->HasStatus(Name), bChecking,
+		Comfy->CanUseCloudPage(Profile), Comfy->GetCloudAccount().bSignedIn, UComfyUserSettings::GetSavedApiKeyState());
+}
+
+TSharedRef<SWidget> SComfyStudio::BuildConnections()
+{
+	const auto* Comfy = UComfySubsystem::Get();
+	if (!Comfy) return SNullWidget::NullWidget;
+	const ISlateStyle& Style = FComfyEditorStyle::Get();
+	const auto List = SNew(SScrollBox);
+	ConnectionRows.Reset();
+	for (const FName Name : Comfy->GetBackendNames())
+	{
+		if (ConnectionRows.Contains(Name)) continue;
+		const auto Row = MakeShared<FComfyConnectionInfo>();
+		ConnectionRows.Add(Name, Row);
+		const bool bActive = Comfy->GetActiveBackend() == Name;
+		UpdateConnection(Name, bActive && Connection == EConnection::Connecting);
+		List->AddSlot().Padding(0,2)
+		[
+			SNew(SBorder).BorderImage(Style.GetBrush("Comfy.Home.Surface")).Padding(10)
+			[SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,8,0)
+			[SNew(STextBlock).Text(FText::FromString(TEXT("●"))).ColorAndOpacity_Lambda([Row]() -> FSlateColor
+			{
+				using EState = FComfyConnectionInfo::EState;
+				if (Row->State == EState::Ready) return FComfyEditorStyle::FPalette::Success;
+				if (Row->State == EState::Failed || Row->State == EState::Invalid) return FComfyEditorStyle::FPalette::Danger;
+				if (Row->State == EState::Unknown) return FComfyEditorStyle::FPalette::TextMuted;
+				return FComfyEditorStyle::FPalette::Accent;
+			})]
+			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+			[SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[SNew(STextBlock).TextStyle(&Style, "Comfy.Text.Title").OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				.Text_Lambda([Name, bActive]()
+				{
+					const auto Label = ComfyPrivacy::Backend(Name);
+					return bActive ? FText::Format(LOCTEXT("Active", "{0} · Active"), Label) : Label;
+				})]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0,3,0,0)
+			[SNew(STextBlock).TextStyle(&Style, "Comfy.Text.Muted").AutoWrapText(true)
+				.Text_Lambda([Row]() { return FText::Format(LOCTEXT("ConnectionInfo", "{0} · {1}"), Row->Status, Row->Credential); })]]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8,0,0,0)
+			[SNew(SButton).ButtonStyle(&Style, "Comfy.Button").Text(LOCTEXT("Check", "Check"))
+				.ToolTipText(LOCTEXT("CheckOne", "Check this profile with its configured credentials without switching the active backend."))
+				.IsEnabled_Lambda([Row]() {
+					return Row->State != FComfyConnectionInfo::EState::Checking && Row->State != FComfyConnectionInfo::EState::Invalid;
+				})
+				.OnClicked_Lambda([Weak = TWeakPtr<SComfyStudio>(SharedThis(this)), Name]()
+				{
+					const auto Studio = Weak.Pin();
+					auto* Current = UComfySubsystem::Get();
+					if (Studio && Current)
+					{
+						if (Current->GetActiveBackend() == Name) Studio->CheckActiveBackend();
+						else
+						{
+							Studio->UpdateConnection(Name, true);
+							Current->ProbeBackend(Name, FComfyBackendStatusDelegate());
+						}
+					}
+					return FReply::Handled();
+				})]]
+		];
+	}
+	return SNew(SBox).WidthOverride(390)
+	[SNew(SBorder).BorderImage(Style.GetBrush("Comfy.Panel")).Padding(10)
+	[SNew(SVerticalBox)
+	+ SVerticalBox::Slot().AutoHeight().Padding(4,0,4,8)
+	[SNew(STextBlock).TextStyle(&Style, "Comfy.Text.Muted").AutoWrapText(true)
+		.Text(LOCTEXT("LastChecks", "Last known status. Choose Check to contact a backend."))]
+	+ SVerticalBox::Slot().AutoHeight()[SNew(SBox).MaxDesiredHeight(350)[List]]]];
 }
 
 void SComfyStudio::RefreshBackends()
@@ -334,13 +460,23 @@ void SComfyStudio::CheckActiveBackend()
 {
 	if (UComfySubsystem* Comfy = UComfySubsystem::Get())
 	{
+		// Invalid and ambiguous profiles cannot start a probe or broadcast a result.
+		FComfyBackendProfile Profile;
+		if (!Comfy->GetBackendProfile(NAME_None, Profile))
+		{
+			Connection = EConnection::Invalid;
+			UpdateConnection(Comfy->GetActiveBackend(), false);
+			return;
+		}
 		Connection = EConnection::Connecting;
-		Comfy->ProbeBackend(Comfy->GetActiveBackend(), FComfyBackendStatusDelegate());
+		UpdateConnection(Profile.Name, true);
+		Comfy->ProbeBackend(Profile.Name, FComfyBackendStatusDelegate());
 	}
 }
 
 void SComfyStudio::HandleBackendStatus(const FComfyBackendStatus& Status)
 {
+	UpdateConnection(Status.Backend, false);
 	const UComfySubsystem* Comfy = UComfySubsystem::Get();
 	if (Comfy && Status.Backend == Comfy->GetActiveBackend())
 	{
@@ -355,6 +491,18 @@ FText SComfyStudio::GetStatusText() const
 	if (!Comfy)
 	{
 		return FText::GetEmpty();
+	}
+	if (Connection == EConnection::Invalid) return LOCTEXT("InvalidActive", "Invalid profile. Check Project Settings.");
+	if (ComfyPrivacy::Enabled())
+	{
+		switch (Connection)
+		{
+		case EConnection::Connected: return LOCTEXT("PrivateConnected", "Connected");
+		case EConnection::Failed: return LOCTEXT("PrivateFailed", "Not connected");
+		case EConnection::SignIn: return LOCTEXT("PrivateSignIn", "Sign in required");
+		case EConnection::Connecting: return LOCTEXT("Connecting", "Connecting...");
+		default: return LOCTEXT("Disconnected", "Disconnected");
+		}
 	}
 	const FComfyBackendStatus Status = Comfy->GetLastStatus(Comfy->GetActiveBackend());
 	switch (Connection)
@@ -379,6 +527,7 @@ FSlateColor SComfyStudio::GetStatusColor() const
 	case EConnection::Connected:
 		return FComfyEditorStyle::FPalette::Success;
 	case EConnection::Failed:
+	case EConnection::Invalid:
 		return FComfyEditorStyle::FPalette::Danger;
 	case EConnection::Connecting:
 	case EConnection::SignIn:

@@ -10,6 +10,15 @@
 class FJsonObject;
 class FJsonValue;
 
+/** Shared by the form, Blueprint and agent workflow preflight. */
+namespace ComfyWorkflowInputs
+{
+	COMFYCORE_API bool IsImage(const FComfyWorkflowInput& Input);
+	COMFYCORE_API bool ValidateFile(const FComfyWorkflowInput& Input, const FString& Path, FString& Error);
+	/** Pick a valid fixed seed, distinct from Previous when the range permits. */
+	COMFYCORE_API FString NewSeed(const FComfyWorkflowInput& Input, const FString& Previous = {});
+}
+
 /**
  * A ComfyUI workflow packaged for Unreal: the API-format graph (what ComfyUI's
  * "Export (API)" writes) plus a manifest of the inputs people may change and the
@@ -22,6 +31,8 @@ class COMFYCORE_API UComfyWorkflow : public UObject
 	GENERATED_BODY()
 
 public:
+	virtual void PostLoad() override;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Workflow", AssetRegistrySearchable)
 	FText DisplayName;
 
