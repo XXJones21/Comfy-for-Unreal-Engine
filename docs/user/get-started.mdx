@@ -25,9 +25,9 @@ The **Graph** view uses Unreal's embedded web browser. On Mac, [sign in to Comfy
 
 1. **Get the plugin ZIP**
 
-   Download the **Win64** or **notarized Mac** ZIP from the [0.2.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0). Close Unreal and extract the ZIP. The 0.3 preview features below require a build from source on [Windows](../DEVELOPMENT.md#build-from-source) or [Mac](../MACOS.md).
+   Download the **Win64** or **notarized Apple Silicon** ZIP from the [0.3.0 release](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.3.0). Close Unreal and extract the ZIP. If you're upgrading, move the old `ComfyUnreal` plugin folder outside your project first.
 
-   The Windows ZIP targets UE 5.9 Win64, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the [build instructions](../DEVELOPMENT.md#build-from-source).
+   Both ZIPs target Unreal Editor 5.9.0, build `61469031`. If Unreal reports a version mismatch or you downloaded a **Source code** archive, follow the build instructions for [Windows](../DEVELOPMENT.md#build-from-source) or [Mac](../MACOS.md).
 
 2. **Put the plugin in your project**
 
@@ -81,7 +81,7 @@ Select a backend above **Settings** in the Home sidebar, then follow the steps f
 ### Comfy Cloud with sign-in
 
 1. On Home, click **Log in** at the bottom of the sidebar. When the sidebar is collapsed, use the arrow entering a door.
-2. Sign in to Comfy Cloud in the embedded browser. Google and GitHub sign-ins may open a separate window.
+2. On Windows, sign in to Comfy Cloud in Studio. On Mac, choose **Sign in with browser** and [finish signing in](../MACOS.md#sign-in-on-mac) in your default browser.
 3. Choose **Back to Studio**. Signing in leaves the current backend selected. Select **Comfy Cloud** above **Settings** to run there.
 
 Click **Credits** to refresh your balance. Open the workspace menu below it to switch workspaces or **Log out**. A check marks the current workspace. Save any Cloud graph edits before switching because Cloud reloads the page. Wait for Cloud jobs to finish before changing workspaces or logging out.
@@ -90,7 +90,7 @@ If a control is unavailable, choose **Open Comfy Cloud** to manage the account t
 
 A valid configured API key takes priority over your sign-in. If runs appear in a different workspace, check the key source and **Project ID** in your backend profile.
 
-In 0.3, sign in once after upgrading. Reopen Studio in the same project to restore your Cloud session. If the session expires, the browser cache is cleared or you move the project, sign in again. **Log out** ends the browser session. Use **Remove** in the key settings to delete a saved API key separately.
+After upgrading, sign in once and reopen Studio in the same project to restore your Cloud session. On Windows, projects with the same name can share a browser session under the same Windows account. On Mac, Studio uses the full project path, so moving the project requires a fresh sign-in. **Log out** ends the browser session. Use **Remove** in the key settings to delete a saved API key separately.
 
 > **Warning**
 >

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="258" height="36" viewBox="0 0 258 36" role="img" aria-label="Unreal Engine 5.9, v0.3.0 preview">
+  <rect x=".5" y=".5" width="257" height="35" rx="8" fill="#f4ff58" stroke="#d9e341"/>
+  <path d="M144 9v18" stroke="#211c29" stroke-opacity=".3"/>
+  <g fill="#211c29" font-family="Arial, Helvetica, sans-serif" text-anchor="middle" font-weight="bold">
+    <text x="72" y="23" font-size="14">Unreal Engine 5.9</text>
+    <text x="201" y="23" font-size="13">v0.3.0 preview</text>
+  </g>
+</svg>

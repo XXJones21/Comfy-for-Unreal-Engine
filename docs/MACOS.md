@@ -1,8 +1,8 @@
 # Test Comfy for Unreal on an Apple Silicon Mac
 
-For the released plugin, download the signed Apple Silicon build from [v0.2.0](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.2.0).
+To use the plugin, download the **notarized Apple Silicon ZIP** from [v0.3.0](https://github.com/XXJones21/Comfy-for-Unreal-Engine/releases/tag/v0.3.0). Follow the [install guide](user/get-started.mdx#install-the-plugin), then [sign in on Mac](#sign-in-on-mac). Studio's project-specific Cloud sessions require macOS 14 or later.
 
-This guide covers the **0.3.0 preview for the UE 5.9 Mac editor**. Mac verification is pending. [Fetch the preview branch](MAC_SESSION.md#get-the-preview-branch) from GitHub and record the commit on `feat/0.3-cloud-router` before building. The automated checks use a disposable project and need no Comfy credentials, showcase level or model weights.
+To build or test the plugin from source, use the [v0.3.0 source](https://github.com/XXJones21/Comfy-for-Unreal-Engine/tree/v0.3.0) to reproduce the release or [fetch the 0.3 branch](MAC_SESSION.md#get-the-preview-branch) for newer changes. The automated checks use a disposable project and need no Comfy credentials, showcase level or model weights.
 
 ## While Unreal downloads
 
