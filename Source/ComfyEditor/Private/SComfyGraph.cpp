@@ -40,6 +40,9 @@
 
 #if PLATFORM_MAC
 #include "Mac/ComfyMacLogin.h"
+#if !WITH_CEF3
+#include "Mac/SComfyMacBrowser.h"
+#endif
 #endif
 
 #define LOCTEXT_NAMESPACE "ComfyGraph"
@@ -56,8 +59,9 @@ namespace ComfyGraphPrivate
 	static const TCHAR* SendScript = TEXT(
 		"const wf = (app.extensionManager && app.extensionManager.workflow && app.extensionManager.workflow.activeWorkflow) || (app.workflowManager && app.workflowManager.activeWorkflow);"
 		"const name = (wf && (wf.filename || wf.path)) || 'Graph';"
-		"try { const p = await app.graphToPrompt(); bridge.receivegraph(JSON.stringify(p.workflow), JSON.stringify(p.output), String(name)); }"
-		"catch (e) { bridge.reporterror('Reading the graph failed: ' + (e && e.message ? e.message : String(e))); }");
+		"const request = window.__comfySendRequest = Symbol();"
+		"try { const p = await app.graphToPrompt(); if (request === window.__comfySendRequest) bridge.receivegraph(JSON.stringify(p.workflow), JSON.stringify(p.output), String(name)); }"
+		"catch (e) { if (request === window.__comfySendRequest) bridge.reporterror('Reading the graph failed: ' + (e && e.message ? e.message : String(e))); }");
 
 	static FString Wrap(const FString& Body)
 	{
@@ -168,6 +172,9 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	{
 		if (const TSharedPtr<SComfyGraph> This = WeakThis.Pin())
 		{
+			// Only an explicit Send to Unreal can create or replace a workflow asset.
+			if (This->SendDeadline <= FPlatformTime::Seconds()) return;
+			This->SendDeadline = 0.0;
 			This->HandleGraph(WorkflowJson, ApiJson, Name);
 		}
 	};
@@ -175,6 +182,7 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	{
 		if (const TSharedPtr<SComfyGraph> This = WeakThis.Pin())
 		{
+			This->SendDeadline = 0.0;
 			This->SetMessage(FText::FromString(Text), true);
 		}
 	};
@@ -222,7 +230,10 @@ void SComfyGraph::Construct(const FArguments& InArgs)
 	{
 		return SNew(SButton).Text(Label).ToolTipText(Tooltip).OnClicked(OnClicked).IsEnabled(Enabled);
 	};
-	const TAttribute<bool> BrowserReady = TAttribute<bool>::CreateSP(this, &SComfyGraph::HasBrowser);
+	const TAttribute<bool> BrowserReady = TAttribute<bool>::CreateLambda([this]()
+	{
+		return HasBrowser() && !bPageLoading && SendDeadline == 0.0;
+	});
 
 	ChildSlot
 	[
@@ -465,6 +476,20 @@ void SComfyGraph::Activate()
 
 void SComfyGraph::ShowBrowser(const FString& Url)
 {
+	SendDeadline = 0.0;
+	const bool bCloud = Controls && FComfyStudioAccount::IsCloudUrl(Url);
+#if PLATFORM_MAC && !WITH_CEF3
+	// UE's Apple WebBrowser ignores FBrowserContextSettings and shares a single data store.
+	BrowserHost->SetContent(
+		SAssignNew(Browser, SComfyMacBrowser)
+		.InitialURL(Url)
+		.ProjectPath(FPaths::IsProjectFilePathSet() ? FPaths::GetProjectFilePath() : FPaths::ProjectDir())
+		.Cloud(bCloud)
+		.Bridge(Bridge.Get())
+		.OnLoadStarted(this, &SComfyGraph::HandleLoadStarted)
+		.OnLoadCompleted(this, &SComfyGraph::HandleLoadCompleted)
+		.OnLoadFailed(this, &SComfyGraph::HandleLoadFailed));
+#else
 	// Load the module on first use: it isn't loaded at editor start, and loading it brings up CEF.
 	IWebBrowserModule* WebBrowser = FModuleManager::Get().LoadModulePtr<IWebBrowserModule>(TEXT("WebBrowser"));
 	if (!WebBrowser || !WebBrowser->IsWebModuleAvailable())
@@ -476,7 +501,6 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 	}
 
 	IWebBrowserSingleton* Singleton = WebBrowser->GetSingleton();
-	const bool bCloud = Controls && FComfyStudioAccount::IsCloudUrl(Url);
 	FCreateBrowserWindowSettings Settings;
 	Settings.InitialURL = Url;
 	Settings.BrowserFrameRate = 60;
@@ -506,6 +530,7 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 		.OnLoadStarted(this, &SComfyGraph::HandleLoadStarted)
 		.OnLoadCompleted(this, &SComfyGraph::HandleLoadCompleted));
 	Browser->BindUObject(TEXT("comfyunreal"), Bridge.Get(), true);
+#endif
 	LoadedUrl = Url;
 	bPageLoading = true;
 	SetMessage(FText::Format(LOCTEXT("Showing", "ComfyUI at {0}"), FText::FromString(Url)), false);
@@ -513,8 +538,19 @@ void SComfyGraph::ShowBrowser(const FString& Url)
 
 FReply SComfyGraph::OnSendToUnreal()
 {
-	if (Browser.IsValid())
+	if (Browser.IsValid() && !bPageLoading && SendDeadline == 0.0)
 	{
+		SendDeadline = FPlatformTime::Seconds() + 30.0;
+		TWeakPtr<SComfyGraph> Weak = SharedThis(this);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak, Deadline = SendDeadline](float)
+		{
+			if (const auto Self = Weak.Pin(); Self && Self->SendDeadline == Deadline)
+			{
+				Self->SendDeadline = 0.0;
+				Self->SetMessage(LOCTEXT("SendTimeout", "Reading the graph timed out. Reload the page and try again."), true);
+			}
+			return false;
+		}), 30.0f);
 		SetMessage(LOCTEXT("Reading", "Reading the graph..."), false);
 		Browser->ExecuteJavascript(ComfyGraphPrivate::Wrap(ComfyGraphPrivate::SendScript));
 	}
@@ -541,8 +577,17 @@ FReply SComfyGraph::OnOpenSelected()
 	return FReply::Handled();
 }
 
+#if PLATFORM_MAC && !WITH_CEF3
+void SComfyGraph::HandleLoadFailed()
+{
+	HandleLoadStarted();
+	SetMessage(LOCTEXT("WebKitFailed", "Could not load the Comfy page in its isolated browser. Check the connection and reload."), true);
+}
+#endif
+
 void SComfyGraph::HandleLoadStarted()
 {
+	SendDeadline = 0.0;
 #if PLATFORM_MAC
 	if (bLoginPending) SetMessage(FText::GetEmpty(), false);
 	LoginPageId.Reset();
@@ -708,7 +753,7 @@ void SComfyGraph::OpenTemplate(const FString& TemplateId)
 	const FName Backend = Comfy->GetActiveBackend();
 	const double Deadline = FPlatformTime::Seconds() + 30.0;
 	TWeakPtr<SComfyGraph> WeakThis = SharedThis(this);
-	TWeakPtr<SWebBrowser> Target = Browser;
+	TWeakPtr<SComfyGraphBrowser> Target = Browser;
 	PendingWorkflow.Reset();
 	bOpeningTemplate = true;
 	SetMessage(LOCTEXT("OpeningTemplate", "Opening Tatami in a new workflow tab…"), false);

@@ -11,6 +11,12 @@ class IWebBrowserPopupFeatures;
 class IWebBrowserWindow;
 class SBox;
 class SWebBrowser;
+#if PLATFORM_MAC && !WITH_CEF3
+class SComfyMacBrowser;
+using SComfyGraphBrowser = SComfyMacBrowser;
+#else
+using SComfyGraphBrowser = SWebBrowser;
+#endif
 class SWindow;
 class UComfyWorkflow;
 
@@ -67,6 +73,9 @@ private:
 	void HandleGraph(const FString& WorkflowJson, const FString& ApiJson, const FString& Name);
 	void HandleAccount(const FString& AccountJson);
 	void HandleLoadStarted();
+#if PLATFORM_MAC && !WITH_CEF3
+	void HandleLoadFailed();
+#endif
 	void HandleLoadCompleted();
 	bool IsCloudPage() const;
 	/** The page bridge script from Resources/Bridge, read once. */
@@ -78,7 +87,8 @@ private:
 	FSimpleDelegate OnWorkflowSaved;
 
 	TSharedPtr<SBox> BrowserHost;
-	TSharedPtr<SWebBrowser> Browser;
+	TSharedPtr<SComfyGraphBrowser> Browser;
+	double SendDeadline = 0.0;
 	FString LoadedUrl;
 	bool bPageLoading = false;
 	/** A workflow asked for before the page finished loading; opened once it has. */

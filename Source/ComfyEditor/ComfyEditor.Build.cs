@@ -8,6 +8,12 @@ public class ComfyEditor : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		if (Target.Platform == UnrealTargetPlatform.Mac && !Target.bCompileCEF3)
+		{
+			PrivateDependencyModuleNames.Add("ApplicationCore");
+			PublicFrameworks.Add("WebKit");
+		}
+
 		if (Target.bCompileCEF3 && (Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Mac))
 		{
 			// Read the active cache path through the browser engine already loaded by WebBrowser.

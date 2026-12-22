@@ -63,7 +63,9 @@ Run this extra check before signing. Replace `UE59-REPLACE` with the printed bui
 )
 ```
 
-Require both success lines for **Write** and **Read**. The isolated Chromium (CEF) profile checks a persistent cookie, local storage and IndexedDB with an in-memory page. The Keychain test migrates a dummy key into a unique automation entry and reads it after restart. Read clears the test data. Real Cloud session recovery needs a separate interactive check.
+Require both success lines for **Write** and **Read**. The browser checks a persistent cookie, local storage and IndexedDB with an in-memory page. On the UE 5.9 Mac build without Chromium, Studio uses a dedicated WebKit data store keyed by the full project path. This requires macOS 14 or newer. Moving the project starts a separate Cloud session. Each local browser gets a temporary store. The test uses separate synthetic project paths, checks that another project and a reopened local browser see no markers, and checks the JavaScript bridge. Engine builds with Chromium continue to use the CEF profile test.
+
+The Keychain test migrates a dummy key into a unique automation entry and reads it after restart. Read clears the test data. Real Cloud session recovery needs a separate interactive check.
 
 ## Sign in on Mac
 

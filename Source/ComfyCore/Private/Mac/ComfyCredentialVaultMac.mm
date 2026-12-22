@@ -3,8 +3,12 @@
 
 #if WITH_EDITOR && PLATFORM_MAC
 #include "Apple/PreAppleSystemHeaders.h"
-#import <Foundation/Foundation.h>
-#import <Security/Security.h>
+// The Foundation umbrella imports Carbon's FVector, which conflicts with Unreal's alias.
+#import <CoreFoundation/CFData.h>
+#import <Foundation/NSData.h>
+#import <Foundation/NSDictionary.h>
+#import <Foundation/NSString.h>
+#import <Security/SecItem.h>
 #include "Apple/PostAppleSystemHeaders.h"
 
 namespace ComfyCredentialVault
